@@ -1,0 +1,37 @@
+/* The potato companion. Art, gait and behaviour come from the main version (src/companion.mjs, docs/imagery.md); this file only places it in the Hum variant. */
+body { position: relative; }
+.companion-perch { --perch-height: 82px; display: block; width: calc(var(--perch-height) * 0.86); height: var(--perch-height); pointer-events: none; }
+.companion { position: absolute; inset: 0 auto auto 0; display: block; width: 102px; height: 120px; pointer-events: none; transform-origin: center bottom; }
+.companion-runway { position: absolute; z-index: var(--z-companion); inset: 0; overflow: clip; pointer-events: none; }
+.companion-body { position: absolute; inset: 0; transform-origin: center bottom; filter: var(--shadow-paper); }
+.companion-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center bottom; opacity: 0; }
+.companion[data-pose='seated'] [data-pose-art='seated'],
+.companion[data-pose='rising'][data-rise-ready] [data-pose-art='rising'],
+.companion[data-pose='rising']:not([data-rise-ready]) [data-pose-art='standing'],
+.companion:is([data-pose='walking'], [data-pose='standing']):not([data-walk-ready]) [data-pose-art='standing'] { opacity: 1; }
+.companion-gait { position: absolute; inset: 0; display: none; }
+.companion:is([data-pose='walking'], [data-pose='standing'])[data-walk-ready] .companion-gait { display: block; }
+.companion[data-direction='left'] :is(.companion-gait, .companion-art) { scale: -1 1; }
+.gait-upper { position: absolute; inset: 0; transform-origin: center 85%; }
+.gait-torso, .gait-arm, .gait-foot { position: absolute; object-fit: contain; }
+.gait-torso { inset: 1px auto auto 8px; width: 86px; height: 106px; }
+.gait-arm { top: 72px; left: 17px; width: 12px; height: 20px; transform-origin: 73% 12%; }
+.gait-arm.gait-far { left: 67px; top: 66px; }
+.gait-limb-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform-origin: inherit; }
+.gait-arm.gait-far .gait-limb-art { scale: -1 1; }
+.gait-far { filter: brightness(0.88); }
+.gait-foot { top: 0; left: 0; width: 14px; height: 10px; transform-origin: 6px 5px; }
+.gait-foot::before { content: ""; position: absolute; bottom: 6px; left: 4px; width: 7px; height: var(--ankle-length, 0px); border-radius: 50% 50% 38% 38%; background: var(--color-potato); }
+
+@keyframes companion-rise { 20% { transform: translateY(1px) scaleY(0.98); } 62% { transform: translateY(-4px) scaleY(1.015); } }
+@keyframes companion-wave { 28%, 68% { rotate: -5deg; } 50% { rotate: 3deg; } }
+@keyframes companion-wave-arm { 28%, 68% { rotate: 57deg; } 50% { rotate: 43deg; } }
+@keyframes companion-look { 32%, 66% { rotate: var(--companion-look-angle, 6deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .companion[data-gesture='rise'] .companion-body { animation: companion-rise 0.77s ease-in-out; }
+  .companion[data-gesture='sit'] .companion-body { animation: companion-rise 0.77s ease-in-out reverse; }
+  .companion[data-look='left'] { --companion-look-angle: -6deg; }
+  .companion[data-look] .companion-body { animation: companion-look 1.2s ease-in-out; }
+  .companion[data-wave] .companion-body { animation: companion-wave 0.95s ease-in-out; }
+  .companion[data-wave] .gait-arm:not(.gait-far) { animation: companion-wave-arm 0.95s ease-in-out; }
+}

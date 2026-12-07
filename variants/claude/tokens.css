@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --text-xs: 0.8125rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.25rem; --text-xl: 1.5625rem; --text-2xl: 1.953rem; --text-3xl: 2.441rem;
+  --text-display-s: clamp(2.25rem, 4vw + 0.5rem, 3.75rem); --text-display: clamp(2.75rem, 5vw + 1rem, 5.25rem);
+  --text-section: clamp(2rem, 2.5vw + 1rem, 3.5rem); --text-title: clamp(1.25rem, 0.75vw + 0.875rem, 1.625rem); --text-lead: clamp(1.125rem, 0.35vw + 1rem, 1.375rem);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --color-error: oklch(52% 0.19 27); --color-success: oklch(50% 0.12 150);
+  --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+  --color-paper: oklch(97% 0.012 95); --color-paper-2: oklch(94.5% 0.018 95); --color-paper-3: oklch(91% 0.022 95);
+  --color-ink: oklch(20% 0.014 255); --color-ink-2: oklch(29% 0.014 255); --color-muted: oklch(47% 0.014 255);
+  --color-rule: oklch(87% 0.016 95);
+  --color-accent: oklch(87% 0.175 96); --color-accent-deep: oklch(72% 0.16 92); --color-accent-ink: oklch(20% 0.014 255);
+  --color-accent-2: oklch(50% 0.17 250); --color-accent-3: oklch(70% 0.2 22);
+  --color-mint: oklch(82% 0.15 152); --color-mint-deep: oklch(48% 0.12 155); --color-focus: oklch(50% 0.17 250);
+  --color-card: oklch(98.8% 0.007 95); --color-edge: oklch(83% 0.04 88); --color-fringe: oklch(99.2% 0.006 95);
+  --color-kraft: oklch(63% 0.085 62); --color-sand: oklch(77% 0.1 76); --color-sugar: oklch(89% 0.035 236);
+  --color-hill-1: oklch(94.5% 0.03 118); --color-hill-2: oklch(91.5% 0.045 135); --color-leaf: oklch(64% 0.15 150);
+  --font-display: "Rubik", ui-rounded, ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
+  --font-outlier: "Geist Mono", ui-monospace, monospace;
+  --radius-card: 24px; --radius-stock: 16px; --radius-input: 14px; --radius-pill: 999px; --rule-hair: 1px;
+  --shadow-card: 0 1px 2px oklch(20% 0.014 255 / 0.06), 0 12px 28px -14px oklch(20% 0.014 255 / 0.22);
+  --shadow-paper: drop-shadow(0 0 0.6px oklch(20% 0.014 255 / 0.32)) drop-shadow(1.5px 2.5px 1.5px oklch(20% 0.014 255 / 0.1)) drop-shadow(6px 14px 16px oklch(20% 0.014 255 / 0.13));
+  --tracking-display: -0.03em; --display-weight: 600;
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1); --ease-snap: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* project additions: Rubik stands in for Chillax (no Cyrillic); paper texture, torn edges, photo grounds */
+  --texture-opacity: 0.07;
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 9 -4'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)' opacity='0.07'/%3E%3C/svg%3E");
+  --fibre: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='480' height='480'%3E%3Cfilter id='f'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.006 0.09' numOctaves='3' seed='7' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.55 0 0 0 0 0.45 0 0 0 0 0.25 0 0 0 1.4 -0.62'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23f)' opacity='0.08'/%3E%3C/svg%3E");
+  --torn-bottom: polygon(0 0, 100% 0, 100.0% calc(100% - 1.7px), 98.9% calc(100% - 5.6px), 97.2% calc(100% - 3.2px), 96.8% calc(100% - 3.4px), 96.7% calc(100% - 5.4px), 94.0% calc(100% - 3.1px), 86.7% calc(100% - 5.8px), 83.1% calc(100% - 6.4px), 78.5% calc(100% - 3.3px), 75.5% calc(100% - 4.0px), 74.0% calc(100% - 3.4px), 73.0% calc(100% - 4.7px), 72.9% calc(100% - 1.1px), 70.9% calc(100% - 5.6px), 70.6% calc(100% - 4.5px), 67.7% calc(100% - 3.7px), 67.5% calc(100% - 4.7px), 61.2% calc(100% - 2.4px), 59.3% calc(100% - 4.7px), 56.2% calc(100% - 5.8px), 52.9% calc(100% - 2.5px), 51.7% calc(100% - 6.7px), 47.6% calc(100% - 2.6px), 47.4% calc(100% - 2.1px), 45.4% calc(100% - 5.9px), 39.6% calc(100% - 6.3px), 38.7% calc(100% - 6.4px), 35.7% calc(100% - 2.3px), 30.4% calc(100% - 7.0px), 29.7% calc(100% - 4.6px), 28.8% calc(100% - 5.3px), 24.0% calc(100% - 6.2px), 20.8% calc(100% - 3.2px), 15.4% calc(100% - 5.6px), 9.8% calc(100% - 2.3px), 6.0% calc(100% - 5.4px), 5.0% calc(100% - 3.6px), 0.0% calc(100% - 1.7px));
+  --torn-bottom-2: polygon(0 0, 100% 0, 100.0% calc(100% - 5.9px), 97.4% calc(100% - 1.0px), 94.9% calc(100% - 5.7px), 94.6% calc(100% - 3.8px), 93.7% calc(100% - 2.1px), 90.6% calc(100% - 7.3px), 84.8% calc(100% - 8.2px), 83.7% calc(100% - 8.1px), 80.9% calc(100% - 4.6px), 74.9% calc(100% - 5.4px), 66.3% calc(100% - 5.3px), 64.6% calc(100% - 4.6px), 63.1% calc(100% - 9.0px), 60.2% calc(100% - 1.8px), 50.9% calc(100% - 7.9px), 48.2% calc(100% - 4.0px), 44.9% calc(100% - 5.8px), 43.7% calc(100% - 8.8px), 35.2% calc(100% - 6.9px), 30.6% calc(100% - 8.1px), 23.1% calc(100% - 6.6px), 20.9% calc(100% - 7.6px), 12.5% calc(100% - 2.9px), 4.6% calc(100% - 8.5px), 3.9% calc(100% - 3.6px), 0.0% calc(100% - 3.4px));
+  --torn-top: polygon(0.0% 1.0px, 5.0% 1.7px, 5.7% 5.2px, 6.3% 5.7px, 10.6% 4.2px, 15.1% 4.2px, 17.3% 4.2px, 17.6% 3.6px, 17.7% 6.2px, 18.0% 4.1px, 20.0% 6.3px, 20.5% 2.0px, 21.4% 2.0px, 23.0% 4.8px, 24.8% 2.6px, 25.3% 4.0px, 28.4% 1.3px, 29.3% 3.7px, 33.3% 3.2px, 33.5% 6.8px, 34.6% 3.8px, 47.8% 3.3px, 49.5% 6.1px, 51.9% 2.2px, 57.3% 2.9px, 63.0% 1.5px, 63.1% 6.4px, 64.3% 3.6px, 68.6% 5.9px, 72.7% 6.3px, 74.4% 2.3px, 77.8% 4.6px, 79.0% 5.7px, 85.5% 1.9px, 93.3% 5.1px, 93.8% 1.2px, 96.9% 3.9px, 100.0% 5.7px, 100% 100%, 0 100%);
+  --color-photo: var(--color-paper-3);
+  --color-shortage: var(--color-sand);
+  --color-dock: var(--color-ink);
+  --color-on-dock: var(--color-paper);
+  --color-on-dock-muted: oklch(82% 0.015 95);
+  --text-body: 1.125rem;
+  --z-companion: var(--z-raised);
+  --companion-top: 72px;
+  --color-potato: #bd7a30;
+  --color-kraft-deep: color-mix(in oklab, var(--color-kraft) 72%, var(--color-ink));
+  --gingham: repeating-linear-gradient(0deg, color-mix(in oklab, var(--color-accent-3) 11%, transparent) 0 14px, transparent 14px 28px), repeating-linear-gradient(90deg, color-mix(in oklab, var(--color-accent-3) 11%, transparent) 0 14px, transparent 14px 28px);
+  --shadow-board: 0 12px 16px -10px color-mix(in oklab, var(--color-ink) 50%, transparent);
+}

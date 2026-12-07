@@ -22,8 +22,13 @@ export function cookingCompanion() {
   const body = document.createElement('span');
   body.className = 'companion-body';
   figure.append(body);
-  runway.append(figure);
+  // A speech line above the head; a page without its styles never shows it.
+  const bubble = document.createElement('span');
+  bubble.className = 'companion-say';
+  bubble.hidden = true;
+  runway.append(figure, bubble);
   document.body.append(runway);
+  let sayTimer;
   const decoded = {};
   for (const [pose, file] of Object.entries(art)) {
     const image = document.createElement('img');
@@ -71,6 +76,49 @@ export function cookingCompanion() {
   function draw() {
     const { x, y, size } = position;
     figure.style.transform = `translate3d(${x - artWidth / 2}px,${y - artHeight}px,0) scale(${size / artHeight})`;
+    placeBubble();
+  }
+
+  // A page with a sticky header sets --companion-top so the potato never walks under it.
+  function topInset() {
+    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--companion-top')) || 0;
+  }
+
+  function placeBubble() {
+    if (bubble.hidden || !position) return;
+    const half = bubble.offsetWidth / 2;
+    const x = clamp(position.x, half + edge, document.documentElement.clientWidth - half - edge);
+    const above = position.y - position.size - bubble.offsetHeight - 6;
+    const y = above - scrollY < topInset() + edge ? position.y + 6 : above;
+    bubble.style.transform = `translate3d(${x - half}px,${y}px,0)`;
+  }
+
+  function say(text, duration = 3200) {
+    clearTimeout(sayTimer);
+    bubble.textContent = text;
+    bubble.hidden = false;
+    placeBubble();
+    sayTimer = setTimeout(() => { bubble.hidden = true; }, duration);
+  }
+
+  // The page asks for a wave, or a look toward the thing the player just touched.
+  function react(kind, node) {
+    if (reduced.matches || !position || motionFrame !== undefined || document.hidden) return;
+    clearActivity();
+    if (node) {
+      const box = node.getBoundingClientRect();
+      figure.dataset.direction = box.left + box.width / 2 < position.x ? 'left' : 'right';
+    }
+    idleAfter = performance.now() + 2600;
+    if (kind === 'wave') {
+      changePosture('standing', () => {
+        figure.dataset.wave = '';
+        idleTimer = setTimeout(() => { delete figure.dataset.wave; scheduleIdle(); }, 950);
+      });
+    } else {
+      figure.dataset.look = figure.dataset.direction === 'left' ? 'left' : 'right';
+      idleTimer = setTimeout(() => { delete figure.dataset.look; scheduleIdle(); }, 1200);
+    }
   }
 
   function onScreen(point) {
@@ -88,7 +136,7 @@ export function cookingCompanion() {
     const halfWidth = safeSize * artWidth / artHeight / 2;
     return {
       x: clamp(x, halfWidth + edge, width - halfWidth - edge),
-      y: clamp(y, safeSize + edge, height - edge),
+      y: clamp(y, safeSize + edge + topInset(), height - edge),
       size: safeSize,
     };
   }
@@ -144,7 +192,7 @@ export function cookingCompanion() {
         const overlap = occupied.reduce((area, box) => area
           + Math.max(0, Math.min(point.x + half, box.right) - Math.max(point.x - half, box.left))
           * Math.max(0, Math.min(point.y + 3, box.bottom) - Math.max(point.y - point.size - 3, box.top)), 0);
-        const wrongWay = Math.max(0, (onScreen(position).y - point.y) * direction);
+        const wrongWay = position ? Math.max(0, (onScreen(position).y - point.y) * direction) : 0;
         const score = overlap * 6 + Math.abs(point.y - preferred.y) + Math.abs(point.x - preferred.x) * 1.4 + wrongWay * 4;
         if (score >= bestScore) continue;
         best = point;
@@ -362,9 +410,11 @@ export function cookingCompanion() {
     goTo(visiblePerch() || viewportPoint(position.x, onScreen(position).y, position.size), 'dock', scheduleIdle);
   });
 
-  return nextPanel => {
+  const show = nextPanel => {
     if (panel === nextPanel) return;
     panel = nextPanel;
+    clearTimeout(sayTimer);
+    bubble.hidden = true;
     clearActivity();
     clearTimeout(scrollTimer);
     cancelAnimationFrame(motionFrame);
@@ -381,4 +431,7 @@ export function cookingCompanion() {
     draw();
     goTo(target, 'enter', scheduleIdle);
   };
+  show.react = react;
+  show.say = say;
+  return show;
 }
