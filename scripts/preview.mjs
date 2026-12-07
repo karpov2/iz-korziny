@@ -4,7 +4,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const appPaths = ['src', 'assets', 'variants'].map(dir => join(root, dir) + sep);
+const appPaths = ['src', 'assets'].map(dir => join(root, dir) + sep);
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',

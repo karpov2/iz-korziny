@@ -29,7 +29,7 @@
 ## Что подхватывает клон
 
 - [`AGENTS.md`](../AGENTS.md) содержит рабочие правила проекта, включая порядок работы с журналом и справкой.
-- [Hallmark](../.agents/skills/hallmark/SKILL.md) и [Taste Skill](../.agents/skills/design-taste-frontend/SKILL.md) хранятся вместе со скриптами и эталонами. Линтер Taste Skill запускает `scripts/review-ui.mjs`.
+- [Hallmark](../.agents/skills/hallmark/SKILL.md) и [Taste Skill](../.agents/skills/design-taste-frontend/SKILL.md) хранятся вместе со скриптами и эталонами. Линтер Hallmark запускает `scripts/review-ui.mjs`; из Taste Skill проверка берёт только управление браузером.
 - [Проектный ревьюер](../.codex/agents/design-reviewer.toml) и [хуки ревью](../.codex/hooks.json) доступны вместе с кодом. [Сценарии и критерии ревью](ui-review.md)
 - [Карта](roadmap.md) и записи в `docs/tasks/` восстанавливают состояние работы. Git переносит ID сессий из записей. История чатов и показания расхода хранятся в профиле Codex на исходном компьютере. [Учёт расхода](widget.md#учёт-расхода-в-codex)
 

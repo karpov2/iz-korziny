@@ -67,4 +67,6 @@ sessions: c02fa735-5acc-4262-9620-f6ba250dd0c3
 
 Публикация 07.12.2026 по просьбе владельца: README переписан как описание проекта для жюри, репозиторий https://github.com/karpov2/iz-korziny открыт, демо на GitHub Pages: https://karpov2.github.io/iz-korziny/variants/claude/ (первая версия — https://karpov2.github.io/iz-korziny/). Автор коммитов заменён на скрытую почту GitHub, почта задана только в настройках этого репозитория.
 
+Владелец 07.12.2026: «надо убрать этот путь и оставить только /, от codex вариант убрать». Версия Claude перенесена в корень: `index.html`, `src/app.mjs`, `src/styles.css`, `src/tokens.css`, `src/base.css`, `src/companion.css`. Интерфейс Codex удалён вместе с его файлами (`src/kitchen.css`, `src/shelves.css`, `src/cook-icons.mjs`, `src/recipe-banner.mjs`, `assets/hero.webp`, `assets/linen.svg`, `assets/fonts/`); общие модули данных, подбора, шагов, таймера и спутника остались. `scripts/review-ui.mjs` переписан под новую игру, `scripts/cover.mjs` снимает экраны и собирает обложку `docs/images/cover.jpg`. Демо: https://karpov2.github.io/iz-korziny/.
+
 Следующий шаг — подать заявку до 7 декабря 23:59 МСК: комментарий под конкурсным постом со ссылками, скриншот или видео демо и отчёт о расходе токенов. Первое действие — снять скриншоты демо на телефоне.

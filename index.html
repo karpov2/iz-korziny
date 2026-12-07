@@ -2,148 +2,34 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f7f2e8">
-    <meta name="description" content="Подберите рецепт из продуктов в вашей коробке и готовьте по иллюстрированным шагам.">
-    <title>Из корзины — что приготовим сегодня?</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>Из корзины: игра в готовку</title>
+    <meta name="description" content="Соберите продукты с полки, выберите блюдо и приготовьте его по шагам, как в игре.">
+    <meta name="theme-color" content="oklch(97% 0.012 95)">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;600&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="./src/styles.css">
-    <link rel="stylesheet" href="./src/shelves.css">
-    <link rel="stylesheet" href="./src/kitchen.css">
     <script type="module" src="./src/app.mjs"></script>
   </head>
   <body>
-    <header class="masthead">
-      <div class="shell masthead-inner">
-        <a class="brand" href="./" data-view="home"><span class="brand-mark" aria-hidden="true"></span>Из корзины</a>
-        <button type="button" class="quiet" id="about-button">О проекте</button>
-        <button type="button" class="catalog-basket" id="catalog-basket" data-action="open-basket" hidden>
-          <span class="brand-mark" aria-hidden="true"></span>
-          Корзина <span class="catalog-basket-count" aria-hidden="true">0</span>
-        </button>
+    <a class="skip" href="#main">К содержанию</a>
+    <header class="bar">
+      <div class="bar-inner">
+        <a class="wordmark" href="#/">Из корзины</a>
+        <div class="bar-actions">
+          <a class="score-link" id="score-link" href="#/" data-action="to-kitchen" hidden>
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/></svg>
+            <b>0</b><span class="visually-hidden">очков, ваша кухня</span>
+          </a>
+          <a class="basket-link" href="#/basket">
+            <span>Корзина</span>
+            <b class="basket-count" id="basket-count">0</b>
+          </a>
+        </div>
       </div>
     </header>
-    <main class="shell">
-      <section data-panel="home">
-        <div class="hero">
-          <div class="hero-copy">
-            <h1>Ужин из того, что есть дома<span>.</span></h1>
-            <p>Отметьте продукты, которые есть дома. Подберём блюдо и покажем, как его приготовить.</p>
-            <div class="hero-actions">
-              <button id="box-recipes" type="button" class="button primary" data-action="show-dishes" hidden></button>
-              <a class="button primary" id="hero-products" href="#products">Выбрать продукты <span aria-hidden="true">↓</span></a>
-            </div>
-          </div>
-          <div class="hero-visual" id="recipe-banner" role="region" aria-roledescription="карусель" aria-label="Рецепты на главной">
-            <div class="banner-controls" role="group" aria-label="Переключение рецептов" hidden>
-              <button type="button" id="banner-play" aria-label="Приостановить смену рецептов">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                  <path class="icon-pause" d="M8.5 5v14m7-14v14"/>
-                  <path class="icon-play" d="M7 5.5v13L19 12z" fill="currentColor"/>
-                </svg>
-              </button>
-              <button type="button" id="banner-prev" aria-label="Предыдущий рецепт">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m15.5 5-7 7 7 7"/></svg>
-              </button>
-              <span id="banner-position" aria-hidden="true"></span>
-              <button type="button" id="banner-next" aria-label="Следующий рецепт">
-                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m8.5 5 7 7-7 7"/></svg>
-              </button>
-            </div>
-            <a id="hero-recipe" class="banner-link" href="?view=recipe&amp;recipe=buckwheat-beef">
-              <img class="hero-photo is-current" data-banner-photo="buckwheat-beef" src="./assets/hero.webp" width="1536" height="1024" fetchpriority="high" alt="">
-              <span class="hero-caption" id="hero-caption"><strong>Гречка с тушёнкой</strong></span>
-            </a>
-            <span class="visually-hidden" id="banner-announcement" role="status"></span>
-            <span class="companion-perch hero-perch" aria-hidden="true"></span>
-          </div>
-        </div>
-
-        <section class="pantry" id="products" aria-labelledby="products-heading" tabindex="-1">
-          <span class="companion-perch section-perch" aria-hidden="true"></span>
-          <div class="section-head">
-            <div class="pantry-heading">
-              <p class="stage-name">Шаг 1 из 3</p>
-              <h2 id="products-heading">Что у вас в наборе?</h2>
-            </div>
-            <div class="box-picker" id="box-picker" role="group" aria-label="Вариант набора"></div>
-          </div>
-          <div class="shelf-categories" id="shelf-categories" role="group" aria-label="Категории продуктов" hidden></div>
-          <div class="product-grid" id="product-grid" data-ui></div>
-          <p class="visually-hidden" id="pantry-count" role="status"></p>
-          <div class="pantry-actions">
-            <button type="button" class="button primary" id="pantry-submit" data-view="results"><span id="pantry-submit-label">Подобрать блюда</span> <span aria-hidden="true">→</span></button>
-          </div>
-        </section>
-
-        <section class="featured" aria-labelledby="featured-heading">
-          <div class="featured-head">
-            <h2 id="featured-heading">Все рецепты</h2>
-            <span class="companion-perch featured-perch" aria-hidden="true"></span>
-          </div>
-          <div id="featured-recipes" class="recipe-grid"></div>
-        </section>
-      </section>
-
-      <section data-panel="results" class="subpage" hidden aria-labelledby="results-heading">
-        <button type="button" class="quiet back" data-view="home">← К продуктам</button>
-        <div class="page-heading">
-          <span class="companion-perch results-perch" aria-hidden="true"></span>
-          <p class="stage-name">Шаг 2 из 3</p>
-          <div class="results-title-row">
-            <h1 id="results-heading" tabindex="-1">Выберите блюдо</h1>
-            <p id="result-count" role="status"><strong></strong> <span>без докупки</span></p>
-          </div>
-        </div>
-        <div class="results-layout">
-          <section id="basket-table" class="basket-table" aria-labelledby="basket-table-heading" hidden></section>
-          <section class="results-recipes" aria-labelledby="matches-heading">
-            <div class="matches-head">
-              <h2 id="matches-heading" tabindex="-1">Рецепты</h2>
-              <div class="filters" id="filters" role="group" aria-label="Показать рецепты">
-                <button type="button" data-filter="available" aria-pressed="true">Из набора</button>
-                <button type="button" data-filter="all" aria-pressed="false">Все рецепты</button>
-              </div>
-            </div>
-            <p id="empty-state" class="notice" hidden></p>
-            <div id="recipe-list" class="recipe-grid"></div>
-          </section>
-        </div>
-      </section>
-
-      <section data-panel="recipe" class="subpage" hidden aria-labelledby="recipe-title">
-        <div class="recipe-context">
-          <button type="button" class="quiet back" data-action="recipe-back">← К выбору</button>
-          <span class="stage-name">Шаг 3 из 3</span>
-        </div>
-        <span class="companion-perch recipe-perch" aria-hidden="true"></span>
-        <div id="recipe-detail"></div>
-      </section>
-
-      <section data-panel="cook" class="subpage cook-page" hidden aria-labelledby="cook-heading">
-        <div id="cook-stage"></div>
-      </section>
-
-      <noscript><p>Включите JavaScript, чтобы подобрать рецепт и пройти шаги готовки.</p></noscript>
-    </main>
-
-    <dialog id="step-photo-dialog" aria-labelledby="photo-dialog-title">
-      <div class="photo-dialog-head">
-        <h2 id="photo-dialog-title"></h2>
-        <button type="button" id="photo-scale" aria-label="Двойное увеличение фото" aria-pressed="false">2×</button>
-        <form method="dialog"><button type="submit" class="quiet" autofocus>Закрыть ×</button></form>
-      </div>
-      <div id="enlarged-step" role="group" aria-label="Фотография шага"></div>
-      <p id="photo-instruction"></p>
-    </dialog>
-
-    <dialog id="about-dialog" aria-labelledby="about-title">
-      <div class="about-head">
-        <h2 id="about-title">О проекте</h2>
-        <form method="dialog"><button type="submit" class="quiet" autofocus>Закрыть <span aria-hidden="true">×</span></button></form>
-      </div>
-      <p>«Из корзины» помогает выбрать блюдо из продуктов, которые человек получил в наборе помощи.</p>
-      <p>Комплектации основаны на опубликованном примере «Корзины доброты». Количества демонстрационные. Фотографии и иллюстрации созданы для демо.</p>
-      <p><a href="https://food.ru/articles/7828-kak-peredavat-produkty-tem-kto-v-nih-nuzhdaetsya">Состав набора на Food.ru</a></p>
-    </dialog>
+    <main id="main" tabindex="-1"><noscript><p class="noscript">Для игры нужен JavaScript. Включите его в настройках браузера и обновите страницу.</p></noscript></main>
+    <div class="cheer" id="cheer" aria-live="polite"></div>
   </body>
 </html>

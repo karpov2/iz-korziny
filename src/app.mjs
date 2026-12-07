@@ -1,1026 +1,1049 @@
-import { boxes, defaultQuantities, foods, recipes } from './data.mjs';
+import { foods, boxes, defaultQuantities, recipes } from './data.mjs';
+import { getRecipeMatches, recipeVersions, missingIngredients, portionRecipe } from './match.mjs';
 import { guides, waterMeasure } from './cooking.mjs';
-import { cookIcon } from './cook-icons.mjs';
 import { readTimer, toggleTimer } from './cook-timer.mjs';
 import { cookingCompanion } from './companion.mjs';
-import { findNearestRecipe, getRecipeMatches, missingIngredients, portionRecipe, recipeVersions } from './match.mjs';
-import { createRecipeBanner } from './recipe-banner.mjs';
 
-const byId = id => document.getElementById(id);
-const number = new Intl.NumberFormat('ru-RU');
-const plurals = new Intl.PluralRules('ru-RU');
-const presets = { ...boxes, custom: { label: 'Свой набор', items: Object.keys(foods).map(id => [id, 0]) } };
-const allRecipeVersions = recipes.flatMap(recipeVersions);
-const recipeById = Object.fromEntries(allRecipeVersions.map(recipe => [recipe.id, recipe]));
-const panels = [...document.querySelectorAll('[data-panel]')];
-const shelfMode = new URLSearchParams(location.search).get('mode') !== 'list';
-const shelfCategories = [
-  ['all', 'Все продукты'],
-  ['grains', 'Крупы и макароны', 'buckwheat'],
-  ['cans', 'Консервы', 'peas'],
-  ['other', 'Остальное', 'fruit'],
+const KEY = 'iz-korziny-claude';
+const TITLE = document.title;
+const STEP_POINTS = 10;
+const DISH_POINTS = 50;
+const NB = ' ';
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const fanDishes = ['pasta-salmon', 'oatmeal-fruit', 'buckwheat-beef'];
+
+const shelves = [
+  { id: 'grains', title: 'Крупы и макароны', items: ['buckwheat', 'oats', 'pasta'] },
+  { id: 'cans', title: 'Консервы', items: ['beef', 'salmon', 'peas', 'corn'] },
+  { id: 'pantry', title: 'Молоко, масло, сухофрукты', items: ['milk', 'oil', 'fruit'] },
 ];
-const shelfByFood = { buckwheat: 'grains', oats: 'grains', pasta: 'grains', beef: 'cans', salmon: 'cans', peas: 'cans', corn: 'cans' };
-let activeShelf = 'all';
-if (shelfMode) {
-  document.body.classList.add('shelf-mode');
-  byId('catalog-basket').hidden = false;
-  byId('products-heading').textContent = 'Какие продукты у вас есть?';
-  const hint = el('p', 'catalog-hint', 'Соберите свой набор или выберите готовый.');
-  byId('products-heading').after(hint);
-}
-const storageKey = 'iz-korobki-inventory-v2';
-const deductions = new Set();
-let inventoryPersisted = true;
-const inventories = readInventories();
-const placeCompanion = cookingCompanion();
-const timerStorageKey = 'iz-korobki-cook-timers-v1';
-const timers = new Map();
-const progressKey = 'iz-korobki-cook-progress-v1';
-const cookProgress = new Map();
-try {
-  const stored = JSON.parse(sessionStorage.getItem(progressKey) || '{}');
-  for (const [key, state] of Object.entries(stored)) {
-    const steps = guides[key.split(':').at(-1)];
-    if (!steps || !state) continue;
-    if (Number.isInteger(state?.position) && Number.isInteger(state.reached) &&
-        state.position >= 1 && state.position <= state.reached && state.reached <= steps.length + 1) {
-      cookProgress.set(key, state);
-    }
-  }
-} catch {}
-try {
-  for (const [key, value] of JSON.parse(sessionStorage.getItem(timerStorageKey) || '[]')) {
-    if (Number.isFinite(value?.deadline) || Number.isFinite(value?.remaining)) timers.set(key, value);
-  }
-} catch {}
-let route = readRoute();
-const recipeBanner = createRecipeBanner(allRecipeVersions, meta);
-// Older sessions stored a single two-serving cook per dish.
-for (const recipe of recipes) {
-  const key = cookKey(route.box, recipe);
-  if (cookProgress.has(recipe.id)) {
-    if (!cookProgress.has(key)) cookProgress.set(key, cookProgress.get(recipe.id));
-    cookProgress.delete(recipe.id);
-  }
-  for (const [index] of guides[recipe.id].entries()) {
-    const old = recipe.id + ':' + (index + 1);
-    if (!timers.has(old)) continue;
-    const scoped = key + ':' + (index + 1);
-    if (!timers.has(scoped)) timers.set(scoped, timers.get(old));
-    timers.delete(old);
-  }
-}
-let filter = 'available';
-let timerInterval;
-let refreshTimer;
 
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
+const stages = [
+  ['shelf', 'Полка', '#/'],
+  ['basket', 'Корзина', '#/basket'],
+  ['cook', 'Готовка', null],
+];
 
-function button(text, className, attributes = {}) {
-  const node = el('button', className, text);
-  node.type = 'button';
-  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
-  return node;
-}
-
-function format(value, forms) {
-  return number.format(value) + ' ' + (forms[plurals.select(value)] ?? forms.many);
-}
-
-function amount(id, value) {
-  return number.format(value) + ' ' + foods[id].unit;
-}
-
-function deficit(missing) {
-  return missing.map(item => amount(item.id, item.amount) + ' ' + foods[item.id].genitive).join(', ');
-}
-
-function readInventories() {
-  let stored = {};
-  try { stored = JSON.parse(sessionStorage.getItem(storageKey)) || {}; } catch {}
-  if (Array.isArray(stored.deductions)) {
-    for (const id of stored.deductions) if (typeof id === 'string') deductions.add(id);
-  }
-  return Object.fromEntries(Object.entries(presets).map(([box, preset]) => [
-    box,
-    Object.fromEntries(preset.items.map(([id, quantity]) => {
-      const saved = stored[box]?.[id];
-      return [id, Number.isSafeInteger(saved?.quantity) && saved.quantity >= 0 && typeof saved.present === 'boolean'
-        ? saved : { quantity, present: quantity > 0 }];
-    })),
-  ]));
-}
-
-function saveInventories() {
-  try {
-    sessionStorage.setItem(storageKey, JSON.stringify({ ...inventories, deductions: [...deductions] }));
-    inventoryPersisted = true;
-  } catch {
-    inventoryPersisted = false;
-  }
-}
-
-function cookKey(box, recipe) {
-  return box + ':' + recipe.servings + ':' + recipe.id;
-}
-
-function readRoute() {
-  const params = new URLSearchParams(location.search);
-  const requested = params.get('box');
-  const box = Object.hasOwn(presets, requested) ? requested : shelfMode ? 'custom' : 'beef';
-  const recipeId = params.get('recipe');
-  const base = Object.hasOwn(recipeById, recipeId) ? recipeById[recipeId] : undefined;
-  const servings = Number(params.get('servings'));
-  const recipe = base && portionRecipe(base, servings >= 1 && servings <= base.servings && Number.isInteger(servings) ? servings : base.servings);
-  const requestedView = params.get('view');
-  let view = 'home';
-  if (requestedView === 'results') view = 'results';
-  if (recipe && (requestedView === 'recipe' || requestedView === 'cook')) view = requestedView;
-  const requestedStep = Number(params.get('step')) || 1;
-  const step = view === 'cook' ? Math.min(guides[recipe.id].length + 1, Math.max(1, Math.trunc(requestedStep))) : 1;
-  const origin = history.state?.from ?? params.get('from');
-  return { box, view, recipe, step, from: ['home', 'banner'].includes(origin) ? origin : 'results' };
-}
-
-function navigate(view, options = {}) {
-  const { box = route.box, recipe = route.recipe, step = 1, from = route.from, replace = false, showProducts = false, focusId } = options;
-  const url = new URL(location.href);
-  url.hash = '';
-  url.searchParams.delete('from');
-  url.searchParams.set('box', box);
-  if (view === 'home') url.searchParams.delete('view');
-  else url.searchParams.set('view', view);
-  if (view === 'recipe' || view === 'cook') url.searchParams.set('recipe', recipe.id);
-  else url.searchParams.delete('recipe');
-  if ((view === 'recipe' || view === 'cook') && recipe.servings !== recipeById[recipe.id].servings) url.searchParams.set('servings', recipe.servings);
-  else url.searchParams.delete('servings');
-  if (view === 'cook') url.searchParams.set('step', step);
-  else url.searchParams.delete('step');
-  history[replace ? 'replaceState' : 'pushState']({ from, focusId, bannerRecipe: options.bannerRecipe }, '', url);
-  route = readRoute();
-  renderRoute(!replace, showProducts, focusId);
-}
-
-function inventory() {
-  return Object.fromEntries(Object.entries(inventories[route.box]).map(([id, item]) => [id, item.present ? item.quantity : 0]));
-}
-
-function dishCount(count) {
-  return format(count, { one: 'блюдо', few: 'блюда', many: 'блюд' });
-}
-
-function portionCount(count, accusative = false) {
-  return format(count, { one: accusative ? 'порцию' : 'порция', few: 'порции', many: 'порций' });
-}
-
-function renderHero(matches, cta) {
-  const preset = shelfMode && route.box !== 'custom';
-  const primary = byId('box-recipes');
-  const link = byId('hero-products');
-  primary.hidden = !preset;
-  primary.className = preset ? 'button primary' : 'button';
-  primary.textContent = cta + ' →';
-  link.className = preset ? 'quiet' : 'button primary';
-  link.textContent = preset ? 'Уточнить состав ↓' : 'Выбрать продукты ↓';
-  const copy = document.querySelector('.hero-copy');
-  if (copy.dataset.box !== route.box) {
-    copy.dataset.box = route.box;
-    copy.querySelector('h1').replaceChildren(preset ? 'Ваш набор ' + presets[route.box].label.toLowerCase() : 'Ужин из того, что есть дома', el('span', '', '.'));
-    copy.querySelector('p').textContent = preset
-      ? 'Мы уже отметили продукты из коробки. Можно сразу выбрать блюдо или уточнить, что осталось.'
-      : 'Отметьте продукты, которые есть дома. Подберём блюдо и покажем, как его приготовить.';
-  }
-  const ready = matches.filter(match => match.available);
-  const partial = matches.filter(match => match.overlap);
-  const selection = ready.length ? ready : partial.length ? partial : matches;
-  const hasProducts = Object.values(inventory()).some(quantity => quantity > 0);
-  const note = ready.length || !hasProducts ? '' : partial.length ? 'Нужны ещё продукты' : 'Из каталога';
-  recipeBanner.update(route.box, selection.map(match => match.recipe), note);
-}
-
-function updatePantrySummary() {
-  const stock = inventory();
-  const matches = getRecipeMatches(recipes, stock);
-  const available = matches.filter(match => match.available).length;
-  const shortageLabel = shelfMode ? 'Чего не хватает' : 'Посмотреть, чего не хватает';
-  const cta = available ? 'Показать ' + dishCount(available) : matches.some(m => m.overlap) ? shortageLabel : 'Посмотреть подбор';
-  byId('pantry-submit-label').textContent = cta;
-  if (route.view === 'home') {
-    renderHero(matches, cta);
-    renderFeatured(matches);
-  }
-  let summary;
-  if (shelfMode) {
-    const count = Object.values(stock).filter(value => value > 0).length;
-    const products = format(count, { one: 'продукт', few: 'продукта', many: 'продуктов' });
-    summary = 'В корзине ' + products;
-    byId('pantry-submit').disabled = count === 0;
-    const basket = byId('catalog-basket');
-    basket.dataset.filled = String(count > 0);
-    basket.setAttribute('aria-label', 'Корзина, ' + products);
-    basket.querySelector('.catalog-basket-count').textContent = count;
-  } else {
-    summary = available ? dishCount(available) + ' без докупки' : 'Пока нет блюд без докупки';
-  }
-  const status = byId('pantry-count');
-  if (status.textContent !== summary) status.textContent = summary;
-}
-
-function imageTile(className, key, id) {
-  const image = el('span', className);
-  image.dataset[key] = id;
-  image.setAttribute('aria-hidden', 'true');
-  return image;
-}
-
-function showShelf(category) {
-  activeShelf = category;
-  for (const option of byId('shelf-categories').children) {
-    option.setAttribute('aria-pressed', String(option.dataset.shelfFilter === category));
-  }
-  for (const tile of byId('product-grid').children) {
-    const id = tile.dataset.item;
-    const item = inventories[route.box][id];
-    tile.hidden = !item || (category !== 'all' && (shelfByFood[id] || 'other') !== category);
-    tile.setAttribute('aria-pressed', String(Boolean(item?.present && item.quantity > 0)));
-  }
-}
-
-function buildCatalog() {
-  const filters = byId('shelf-categories');
-  filters.hidden = false;
-  filters.replaceChildren(...shelfCategories.map(([id, label, food]) => {
-    const option = button('', 'catalog-category', { 'data-shelf-filter': id, 'aria-controls': 'product-grid' });
-    const figure = el('span', 'catalog-category-figure');
-    figure.setAttribute('aria-hidden', 'true');
-    figure.append(food ? imageTile('product-photo', 'food', food) : el('span', 'catalog-all-mark'));
-    option.append(figure, el('span', '', label));
-    return option;
-  }));
-  byId('product-grid').replaceChildren(...Object.keys(foods).map(id => {
-    const tile = button('', 'catalog-tile', {
-      'data-item': id,
-      'data-action': 'toggle-product',
-    });
-    const figure = el('span', 'catalog-figure');
-    figure.append(imageTile('product-photo', 'food', id));
-    const indicator = el('span', 'catalog-indicator');
-    indicator.setAttribute('aria-hidden', 'true');
-    tile.append(figure, el('span', 'catalog-name', foods[id].name), indicator);
-    return tile;
-  }));
-}
-
-function toggleProduct(tile) {
-  const id = tile.dataset.item;
-  const item = inventories[route.box][id];
-  item.present = !(item.present && item.quantity > 0);
-  if (item.present && item.quantity === 0) item.quantity = defaultQuantities[id];
-  tile.setAttribute('aria-pressed', String(item.present));
-  saveInventories();
-  updatePantrySummary();
-}
-
-function stepSupplies(recipe, stage) {
-  const supplies = el('div', 'step-supplies');
-  if (stage.measure) {
-    const note = el('div', 'step-note');
-    const detail = el('div');
-    const measure = typeof stage.measure === 'function' ? stage.measure(recipe) : stage.measure;
-    detail.append(el('span', 'supplies-label', stage.hint), el('strong', 'measure', measure));
-    note.append(cookIcon(stage.icon, 'cook-icon'), detail);
-    supplies.append(note);
-  }
-  if (stage.ingredients.length) {
-    const list = el('ul', 'table-ingredients measure');
-    list.setAttribute('aria-label', 'Отмерьте для этого шага');
-    for (const [id, quantity] of recipe.ingredients) {
-      if (!stage.ingredients.includes(id)) continue;
-      const tile = el('li', 'table-ingredient');
-      tile.dataset.tableFood = id;
-      tile.append(imageTile('product-photo', 'food', id), el('span', '', amount(id, quantity) + ' ' + foods[id].genitive));
-      list.append(tile);
-    }
-    supplies.append(el('p', 'supplies-label', 'Отмерьте'), list);
-  }
-  return supplies;
-}
-
-function updateRow(row, id, refreshInput = true) {
-  const item = inventories[route.box][id];
-  const quantity = amount(id, item.quantity);
-  const trigger = row.querySelector('[data-amount-toggle]');
-  row.classList.toggle('picked', item.present && item.quantity > 0);
-  row.querySelector('[data-present]').checked = item.present;
-  trigger.textContent = quantity;
-  trigger.setAttribute('aria-label', quantity + ', изменить количество ' + foods[id].genitive);
-  if (refreshInput) row.querySelector('[data-quantity]').value = item.quantity;
-  row.querySelector('[data-delta="-1"]').disabled = item.quantity === 0;
-}
-
-function setAmountEditor(trigger, open) {
-  const editor = byId(trigger.getAttribute('aria-controls'));
-  trigger.setAttribute('aria-expanded', String(open));
-  editor.hidden = !open;
-  if (open) {
-    const actionTop = byId('pantry-submit').parentElement.getBoundingClientRect().top;
-    const availableBottom = Math.min(innerHeight, actionTop);
-    const overlap = editor.getBoundingClientRect().bottom + 8 - availableBottom;
-    if (overlap > 0) window.scrollBy({ top: overlap, behavior: 'instant' });
-  }
-}
-
-function quantityIncrement(id) {
-  return foods[id].unit === 'г' ? 25 : 50;
-}
-
-function quantityInput(id) {
-  const food = foods[id];
-  const input = el('input');
-  input.type = 'number';
-  input.inputMode = 'numeric';
-  input.min = '0';
-  input.step = '1';
-  input.setAttribute('aria-label', 'Количество ' + food.genitive + ', ' + (food.unit === 'г' ? 'граммы' : 'миллилитры'));
-  return input;
-}
-
-function renderPantry() {
-  const picker = byId('box-picker');
-  if (!picker.childElementCount) {
-    const options = shelfMode ? ['custom', ...Object.keys(boxes)] : Object.keys(presets);
-    picker.replaceChildren(...options.map(id => button(presets[id].label, 'option', { 'data-box': id })));
-  }
-  for (const option of picker.children) option.setAttribute('aria-pressed', String(option.dataset.box === route.box));
-
-  if (shelfMode) {
-    if (!byId('product-grid').childElementCount) buildCatalog();
-    showShelf(activeShelf);
-    return;
-  }
-
-  const cards = Object.keys(inventories[route.box]).map(id => {
-    const food = foods[id];
-    const card = el('article', 'product-card');
-    card.dataset.item = id;
-    const label = el('label', 'product-label');
-    const check = el('input');
-    check.type = 'checkbox';
-    check.dataset.present = '';
-    label.append(imageTile('product-photo', 'food', id), check, el('span', 'product-name', food.name));
-
-    const trigger = button('', 'amount-trigger', {
-      'data-amount-toggle': '', 'aria-expanded': 'false', 'aria-controls': 'amount-' + id,
-    });
-    const controls = el('div', 'amount-controls');
-    controls.id = 'amount-' + id;
-    controls.hidden = true;
-    const input = quantityInput(id);
-    input.dataset.quantity = '';
-    const subtract = button('−', 'amount-button', { 'data-delta': '-1', 'aria-label': 'Уменьшить количество ' + food.genitive });
-    const add = button('+', 'amount-button', { 'data-delta': '1', 'aria-label': 'Увеличить количество ' + food.genitive });
-    const unit = el('span', 'amount-unit', food.unit);
-    controls.append(subtract, input, unit, add);
-    card.append(label, trigger, controls);
-    updateRow(card, id);
-    return card;
-  });
-  byId('product-grid').replaceChildren(...cards);
-}
-
-function setQuantity(row, value, refreshInput = true) {
-  const id = row.dataset.item;
-  const item = inventories[route.box][id];
-  item.present = value > 0 && (item.present || item.quantity === 0);
-  item.quantity = value;
-  updateRow(row, id, refreshInput);
-  saveInventories();
-  updatePantrySummary();
-}
-
-function meta(recipe) {
-  const node = el('span', 'recipe-meta');
-  node.append(el('span', '', recipe.minutes + ' мин'), el('span', '', portionCount(recipe.servings)));
-  return node;
-}
-
-function dishWithBadges(recipe, className) {
-  const media = el('span', 'recipe-photo ' + className);
-  media.append(imageTile('dish-photo', 'dish', recipe.id), meta(recipe));
-  return media;
-}
-
-function card(recipe) {
-  const node = button('', 'recipe-card', { 'data-recipe': recipe.id });
-  const content = el('span', 'recipe-card-copy');
-  content.append(el('span', 'recipe-name', recipe.title), el('span', 'recipe-summary', recipe.summary));
-  const media = dishWithBadges(recipe, 'recipe-card-media');
-  node.append(content, media);
-  return node;
-}
-
-function setCardPortions(card, recipe) {
-  if (card.dataset.servings === String(recipe.servings)) return;
-  card.dataset.servings = recipe.servings;
-  card.querySelector('.recipe-meta span:last-child').textContent = portionCount(recipe.servings);
-}
-
-function renderFeatured(matches) {
-  const gallery = byId('featured-recipes');
-  for (const { recipe } of matches) {
-    const slotId = 'featured-' + (recipe.variantOf ?? recipe.id);
-    let tile = byId(slotId);
-    if (!tile) {
-      tile = card(recipe);
-      tile.id = slotId;
-      gallery.append(tile);
-    } else if (tile.dataset.recipe !== recipe.id) {
-      tile.dataset.recipe = recipe.id;
-      tile.querySelector('.recipe-name').textContent = recipe.title;
-      tile.querySelector('.recipe-summary').textContent = recipe.summary;
-      tile.querySelector('.dish-photo').dataset.dish = recipe.id;
-      tile.querySelector('.recipe-meta span').textContent = recipe.minutes + ' мин';
-    }
-    setCardPortions(tile, recipe);
-  }
-}
-
-function renderBasketTable() {
-  const table = byId('basket-table');
-  const placed = Object.entries(inventory()).filter(([, quantity]) => quantity > 0);
-  const header = el('div', 'basket-table-head');
-  const title = el('h2', '', 'Продукты');
-  title.id = 'basket-table-heading';
-  header.append(title);
-  table.replaceChildren(header);
-  if (placed.length > 3) {
-    const jump = button('К рецептам ↓', 'quiet basket-jump', { 'data-action': 'jump-recipes' });
-    header.append(jump);
-  }
-  if (placed.length) {
-    const list = el('ul', 'basket-ingredients');
-    for (const [id, quantity] of placed) {
-      const food = foods[id];
-      const tile = el('li', 'basket-ingredient');
-      const name = el('span', 'basket-food-name', food.name);
-      name.dataset.basketFood = id;
-      const field = el('div', 'basket-amount');
-      const input = quantityInput(id);
-      input.dataset.basketQuantity = id;
-      input.value = quantity;
-      const value = el('label', 'basket-value');
-      const unit = el('span', '', food.unit);
-      unit.setAttribute('aria-hidden', 'true');
-      value.append(input, unit);
-      const adjustment = amount(id, quantityIncrement(id));
-      const subtract = button('−', 'basket-step', { 'data-basket-delta': '-1', 'aria-label': 'Уменьшить количество ' + food.genitive + ' на ' + adjustment });
-      const add = button('+', 'basket-step', { 'data-basket-delta': '1', 'aria-label': 'Увеличить количество ' + food.genitive + ' на ' + adjustment });
-      add.disabled = !Number.isSafeInteger(quantity + quantityIncrement(id));
-      field.append(subtract, value, add);
-      tile.append(imageTile('product-photo', 'food', id), name, field);
-      list.append(tile);
-    }
-    const feedback = el('span', 'visually-hidden');
-    feedback.id = 'basket-feedback';
-    feedback.setAttribute('role', 'status');
-    table.append(list, feedback);
-  } else {
-    const link = el('a', 'quiet', 'Выбрать продукты →');
-    link.href = '#products';
-    link.dataset.view = 'home';
-    table.append(el('p', 'basket-empty', 'В корзине пока пусто.'), link);
-  }
-  table.hidden = false;
-}
-
-function updateBasketQuantity(input, quantity) {
-  const id = input.dataset.basketQuantity;
-  const field = input.closest('.basket-amount');
-  const subtract = field.querySelector('[data-basket-delta="-1"]');
-  const add = field.querySelector('[data-basket-delta="1"]');
-  const atLimit = !Number.isSafeInteger(quantity + quantityIncrement(id));
-  if (quantity === 0 && document.activeElement === subtract) add.focus({ preventScroll: true });
-  if (atLimit && document.activeElement === add) subtract.focus({ preventScroll: true });
-  subtract.disabled = quantity === 0;
-  add.disabled = atLimit;
-  const item = inventories[route.box][id];
-  item.quantity = quantity;
-  item.present = quantity > 0;
-  saveInventories();
-  updatePantrySummary();
-  renderResults();
-}
-
-function renderResults() {
-  const stock = inventory();
-  const matches = getRecipeMatches(recipes, stock);
-  const available = matches.filter(match => match.available);
-  const count = byId('result-count').querySelector('strong');
-  const summary = dishCount(available.length);
-  if (count.textContent !== summary) count.textContent = summary;
-  for (const option of byId('filters').querySelectorAll('button')) {
-    option.setAttribute('aria-pressed', String(option.dataset.filter === filter));
-  }
-
-  const empty = !available.length;
-  const hasProducts = Object.values(stock).some(quantity => quantity > 0);
-  const notice = byId('empty-state');
-  notice.hidden = !empty || (!hasProducts && filter === 'all');
-  let lead = available.length === 1 ? available[0] : null;
-  if (empty && hasProducts) lead = findNearestRecipe(matches);
-  notice.textContent = !hasProducts ? 'Выберите продукты для подбора рецептов.' :
-    lead ? 'Ближе всего к вашему набору' : 'Для этих продуктов пока нет рецепта.';
-  if (empty && hasProducts && !lead && filter === 'available') {
-    notice.append(' ', button('Изменить продукты →', 'quiet', { 'data-action': 'edit-products' }));
-  }
-  let shown = available;
-  if (filter === 'all') {
-    const first = empty && lead ? [lead] : available;
-    shown = [...first, ...matches.filter(match => !match.available && match !== lead)];
-  }
-  else if (empty && lead) shown = [lead];
-  const list = byId('recipe-list');
-  const visible = new Set(shown.map(match => match.recipe.id));
-  const previous = new Map();
-  for (const node of Array.from(list.children)) {
-    if (visible.has(node.dataset.recipe)) previous.set(node.dataset.recipe, node);
-    else node.remove();
-  }
-  for (const [index, match] of shown.entries()) {
-    let node = previous.get(match.recipe.id);
-    if (!node) {
-      node = card(match.recipe);
-      node.id = 'result-' + match.recipe.id;
-      node.querySelector('.recipe-card-copy').append(el('span', 'recipe-status'));
-    }
-    node.classList.toggle('recipe-lead', match === lead);
-    if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null);
-    const status = node.querySelector('.recipe-status');
-    status.className = 'recipe-status ' + (match.available ? 'recipe-ready' : 'recipe-missing');
-    setCardPortions(node, match.recipe);
-    status.textContent = !match.available ? 'Не хватает ' + deficit(match.missing) :
-      match.recipe.servings < recipeById[match.recipe.id].servings ? 'Хватит на ' + portionCount(match.recipe.servings, true) : 'Всё есть';
-  }
-}
-
-function heading(text, id) {
-  const node = el('h1', '', text);
-  node.id = id;
-  node.tabIndex = -1;
-  return node;
-}
-
-function renderRecipe() {
-  const recipe = route.recipe;
-  document.querySelector('[data-action="recipe-back"]').textContent = route.from === 'banner' ? '← На главную' : '← К выбору';
-  const missing = missingIngredients(recipe, inventory());
-  const intro = el('header', 'detail-intro');
-  const progress = cookProgress.get(cookKey(route.box, recipe));
-  const canResume = progress?.reached > 1 && progress.position <= guides[recipe.id].length;
-  const cookLabel = canResume ? 'Продолжить готовить →' : !missing.length ? 'Начать готовить →' : 'Посмотреть шаги →';
-  const start = el('div', 'recipe-start');
-  start.append(button(cookLabel, 'button primary', { 'data-action': 'start-cooking' }),
-    el('span', 'step-count', format(guides[recipe.id].length, { one: 'шаг', few: 'шага', many: 'шагов' })));
-  intro.append(heading(recipe.title, 'recipe-title'), el('p', 'lead', recipe.summary), start);
-  if (progress && progress.position <= guides[recipe.id].length) renderCookTimer(guides[recipe.id], 0, intro);
-
-  const prep = el('section', 'recipe-prep');
-  const title = el('h2', '', 'Ингредиенты');
-  title.id = 'ingredients-heading';
-  prep.setAttribute('aria-labelledby', title.id);
-  const list = el('ul', 'detail-ingredients');
-  for (const [id, quantity] of recipe.ingredients) {
-    const row = el('li');
-    const name = el('span', 'ingredient-name', foods[id].name);
-    const short = missing.find(item => item.id === id);
-    if (short) name.append(el('small', 'ingredient-shortage', 'Не хватает ' + amount(id, short.amount)));
-    row.append(imageTile('product-photo', 'food', id), name, el('strong', '', amount(id, quantity)));
-    list.append(row);
-  }
-  const notes = el('dl', 'recipe-notes');
-  const pantry = [recipe.waterPerServing && waterMeasure(recipe), recipe.waterPerServing ? recipe.pantry?.toLowerCase() : recipe.pantry].filter(Boolean).join(', ');
-  if (pantry) notes.append(el('dt', '', 'Из домашних запасов'), el('dd', '', pantry));
-  notes.append(el('dt', '', 'Посуда'), el('dd', '', recipe.equipment));
-  prep.append(title, list, notes);
-  byId('recipe-detail').replaceChildren(intro, dishWithBadges(recipe, 'detail-photo'), prep);
-}
-
-function renderSteps(steps, step, reached) {
-  const list = el('ol', 'cook-steps');
-  list.setAttribute('aria-label', step > steps.length ? 'Все этапы пройдены' : `Этап ${step} из ${steps.length}`);
-  for (const [index, stage] of steps.entries()) {
-    const position = index + 1;
-    const active = position === step;
-    const complete = position < reached && !active;
-    const item = el('li');
-    item.dataset.stage = active ? 'current' : complete ? 'complete' : position === reached ? 'visited' : 'upcoming';
-    const stateLabel = complete ? ', пройден' : item.dataset.stage === 'visited' ? ', можно вернуться' : '';
-    const control = button('', 'cook-step', { 'data-step': String(position), 'aria-label': `${stage.label}. Этап ${position}. ${stage.title}${stateLabel}` });
-    if (active) control.setAttribute('aria-current', 'step');
-    control.disabled = active || position > reached;
-    const mark = el('span', 'step-mark');
-    mark.append(cookIcon(stage.icon, 'cook-icon'));
-    if (complete) mark.append(cookIcon('check', 'step-check'));
-    control.append(mark, el('span', 'step-label', stage.label));
-    item.append(control);
-    list.append(item);
-  }
-  return list;
-}
-
-const timerLabels = {
-  idle: ['Таймер', 'Запустить'], running: ['Осталось', 'Пауза'],
-  paused: ['На паузе', 'Продолжить'], finished: ['Время вышло', 'Ещё раз'],
+const icons = {
+  plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  check: 'm5 12 4.5 4.5L19 7',
+  back: 'M15 5l-7 7 7 7',
+  close: 'M6 6l12 12M18 6 6 18',
+  play: 'M8 5v14l11-7L8 5Z',
+  pause: 'M8 5v14m8-14v14',
+  reset: 'M4 4v6h6M5 15a8 8 0 1 0 2-8.5L4 10',
+  pot: 'M4 11h16v5a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-5Z M2 12h2 M20 12h2 M5 8h14 M10 8V6h4v2',
+  jar: 'M8 3h8v3H8z M7 6h10l1 3v10a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V9l1-3Z M6 12h12',
+  bulb: 'M9 18h6 M10 21h4 M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3Z',
+  star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z',
+  basket: 'M3 10h18l-1.8 8.4A2 2 0 0 1 17.2 20H6.8a2 2 0 0 1-2-1.6L3 10Z M7.5 10 12 4l4.5 6 M9 13.5v3 M15 13.5v3',
+  sun: 'M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10Z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4',
+  flame: 'M12 3c1 4 5 5.5 5 10a5 5 0 0 1-10 0c0-2.5 1.5-4 2.5-5 .3 1.6 1 2.5 2 3 0-3-1-5.5.5-8Z',
+  heart: 'M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10Z',
+  book: 'M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z M4 21a2 2 0 0 1 2-2h13v2',
+  bowl: 'M3 10h18a9 9 0 0 1-18 0Z M9 20h6',
+  speaker: 'M4 9.5h3.5L12 6v12l-4.5-3.5H4z M15.5 9a4 4 0 0 1 0 6 M18 6.5a7.5 7.5 0 0 1 0 11',
 };
 
-function saveCookTimers() {
-  try { sessionStorage.setItem(timerStorageKey, JSON.stringify([...timers])); } catch {}
+// Small drawings in the theme's palette, used where the owner asked for a lively accent.
+const art = {
+  pot: `<svg class="spot" viewBox="0 0 120 92" aria-hidden="true"><path class="s-soft" d="M46 26c-5-6 5-9 0-16 M60 24c-5-6 5-9 0-16 M74 26c-5-6 5-9 0-16"/><rect class="k-leaf" x="53" y="29" width="14" height="8" rx="4"/><path class="k-leaf" d="M26 46c0-7 15-10 34-10s34 3 34 10z"/><path class="k-leaf" d="M24 48h72v20a14 14 0 0 1-14 14H38a14 14 0 0 1-14-14z"/><path d="M24 54h-8a5 5 0 0 0 0 10h8 M96 54h8a5 5 0 0 1 0 10h-8 M21 47h78"/><path class="s-light" d="M34 56v12"/></svg>`,
+  book: `<svg class="spot" viewBox="0 0 120 92" aria-hidden="true"><path class="k-card" d="M60 24c-12-7-28-8-42-4v56c14-4 30-3 42 4z"/><path class="k-card" d="M60 24c12-7 28-8 42-4v56c-14-4-30-3-42 4z"/><path class="s-soft" d="M26 36c8-2 17-1 26 2 M26 47c8-2 17-1 26 2 M26 58c8-2 17-1 26 2"/><path class="k-accent" d="M68 50h28a14 14 0 0 1-28 0z"/><path class="s-soft" d="M76 43c-3-4 3-6 0-10 M88 43c-3-4 3-6 0-10"/><path class="k-coral" d="M88 19v20l4-4 4 4V20"/><path d="M60 24v60"/></svg>`,
+  receipt: `<svg class="spot" viewBox="0 0 96 80" aria-hidden="true"><path class="k-card" d="M28 6h36v66l-6-4-6 4-6-4-6 4-6-4-6 4z"/><path class="s-soft" d="M36 20h20 M36 30h20 M36 40h12"/><circle class="k-mint" cx="66" cy="56" r="12"/><path d="M60 56l4 4 8-8"/></svg>`,
+  rating: `<svg class="spot" viewBox="0 0 96 80" aria-hidden="true"><path class="k-sugar" d="M16 8h64a8 8 0 0 1 8 8v32a8 8 0 0 1-8 8H44L28 70V56H16a8 8 0 0 1-8-8V16a8 8 0 0 1 8-8z"/>${[18, 36, 54].map(x => `<path class="k-accent" transform="translate(${x} 20)" d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9L12 3.5Z"/>`).join('')}</svg>`,
+  fund: `<svg class="spot" viewBox="0 0 96 80" aria-hidden="true"><path class="k-coral" d="M48 56S26 43 26 27a11 11 0 0 1 22-5 11 11 0 0 1 22 5c0 16-22 29-22 29z"/><path class="k-sand" d="M6 54c12-2 22 2 30 10h24c8-8 18-12 30-10v18H6z"/><path d="M36 64h24"/></svg>`,
+  week: `<svg class="spot" viewBox="0 0 96 80" aria-hidden="true"><rect class="k-card" x="14" y="12" width="68" height="62" rx="8"/><path class="k-coral" d="M14 20a8 8 0 0 1 8-8h52a8 8 0 0 1 8 8v8H14z"/><path d="M32 6v12 M64 6v12"/><path class="s-dots" d="M28 42h.01 M42 42h.01 M56 42h.01 M70 42h.01 M28 58h.01 M42 58h.01"/><circle class="k-accent" cx="58" cy="58" r="8"/></svg>`,
+};
+
+// Reference values per 100 g (tables of food composition); a portion is shown as approximate.
+const nutrition = {
+  buckwheat: [313, 12.6, 3.3, 57.1], pasta: [337, 10.4, 1.1, 69.7], oats: [352, 12.3, 6.2, 61.8],
+  beef: [220, 15, 17, 0], salmon: [136, 20.9, 5.9, 0], peas: [40, 3.1, 0.2, 6.5], corn: [58, 2.2, 0.4, 11.2],
+  milk: [52, 2.8, 2.5, 4.7], oil: [899, 0, 99.9, 0], fruit: [240, 4, 0.5, 58],
+};
+const density = { oil: 0.92, milk: 1.03 };
+const daily = [2500, 75, 83, 365];
+const benefits = {
+  beef: 'белок и железо', salmon: 'белок и омега-3', buckwheat: 'магний и клетчатка', oats: 'клетчатка и сытость надолго',
+  peas: 'растительный белок', corn: 'клетчатка', milk: 'кальций', fruit: 'калий', pasta: 'энергия',
+};
+function nutritionOf(recipe) {
+  const total = [0, 0, 0, 0];
+  for (const [food, value] of recipe.ingredients) {
+    const grams = value * (density[food] || 1) / recipe.servings;
+    nutrition[food].forEach((per100, i) => { total[i] += per100 * grams / 100; });
+  }
+  return total.map(Math.round);
+}
+const benefitsOf = recipe => recipe.ingredients.filter(([food]) => benefits[food] && food !== 'pasta')
+  .map(([food]) => `${foods[food].name.toLowerCase()}: ${benefits[food]}`).join('; ');
+
+// Levels and medals come from the player's own cooking, kept on this device.
+const levels = [[0, 'Новичок у плиты'], [100, 'Помощник повара'], [300, 'Домашний повар'], [600, 'Мастер кастрюли'], [1000, 'Шеф района']];
+function levelOf(points) {
+  const i = levels.findLastIndex(([min]) => points >= min);
+  return { n: i + 1, min: levels[i][0], name: levels[i][1], next: levels[i + 1]?.[0], nextName: levels[i + 1]?.[1] };
+}
+const cookedIds = () => Object.keys(store.cooked).filter(id => store.cooked[id] > 0);
+const badges = [
+  { id: 'first', title: 'Первое блюдо', hint: 'Любое блюдо', icon: 'pot', test: () => cookedIds().length >= 1 },
+  { id: 'three', title: 'Три разных', hint: 'Три рецепта', icon: 'star', test: () => cookedIds().length >= 3 },
+  { id: 'salad', title: 'Без плиты', hint: 'Любой салат', icon: 'bowl', test: () => cookedIds().some(id => id.endsWith('salad')) },
+  { id: 'porridge', title: 'Утренняя каша', hint: 'Сладкая каша', icon: 'sun', test: () => cookedIds().some(id => id.endsWith('fruit')) },
+  { id: 'streak', title: 'Три дня подряд', hint: 'Три дня у плиты', icon: 'flame', test: () => streak() >= 3 },
+  { id: 'taster', title: 'Ценитель', hint: 'Оцените три блюда', icon: 'heart', test: () => Object.keys(store.ratings).length >= 3 },
+  { id: 'book', title: 'Вся книга', hint: 'Все блюда', icon: 'book', test: () => cookedIds().length >= allVersions.length },
+];
+function recordBadges(run) {
+  for (const badge of badges) if (!store.badges[badge.id] && badge.test()) store.badges[badge.id] = run;
+  save();
+}
+const medal = (badge, earned) => `<svg class="spot medal-art" data-earned="${earned}" viewBox="0 0 64 72" aria-hidden="true"><path class="k-sugar" d="M14 2h13l11 26H25z"/><path class="k-coral" d="M50 2H37L26 28h13z"/><circle class="k-accent" cx="32" cy="46" r="21"/><circle class="s-ring" cx="32" cy="46" r="15"/><path class="medal-icon" transform="translate(22 36) scale(.84)" d="${icons[badge.icon]}"/></svg>`;
+
+// Kitchen things drawn in the same line as the controls, so a cook can find the same thing at home.
+const utensils = {
+  'кастрюля': ['Кастрюля', 'M4 10h16v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-6Z M2 11h2 M20 11h2'],
+  'крышка': ['Кастрюля с крышкой', icons.pot],
+  'сито': ['Сито', 'M3 9h12a6 6 0 0 1-12 0Z M15 9h6 M6 12h6 M7.5 14.5h3'],
+  'дуршлаг': ['Дуршлаг', 'M4 9h16l-1.6 7.2A3 3 0 0 1 15.5 19h-7a3 3 0 0 1-2.9-2.8L4 9Z M2 9h2 M20 9h2 M9 12.5h.01 M12 12.5h.01 M15 12.5h.01 M10.5 15.5h.01 M13.5 15.5h.01'],
+  'ложка': ['Ложка', 'M12 3c1.9 0 3.5 2 3.5 4.5S13.9 12 12 12s-3.5-2-3.5-4.5S10.1 3 12 3Z M12 12v9'],
+  'вилка': ['Вилка', 'M8 3v4a4 4 0 0 0 8 0V3 M12 3v8 M12 11v10'],
+  'миска': ['Миска', 'M3 10h18a9 9 0 0 1-18 0Z M9 20h6'],
+  'тарелка': ['Тарелка', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Z M12 7.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Z'],
+  'чашка': ['Чашка', 'M5 8h11v5a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5V8Z M16 9.5h1.5a2.5 2.5 0 0 1 0 5H16 M5 21h11'],
+  'нож': ['Нож', 'M4 20l5-5 M9 15l9.5-10.5c1.5 2 1.5 5-.5 7L12 18Z'],
+};
+
+const cheers = ['Отлично!', 'Получается!', 'Так держать!', 'Ещё шаг позади!', 'Здорово!'];
+
+/* ---------- state ---------- */
+
+document.documentElement.classList.add('js');
+const store = load();
+function load() {
+  const empty = { basket: {}, cooked: {}, points: 0, days: [], ratings: {}, badges: {} };
+  try { return { ...empty, ...JSON.parse(localStorage.getItem(KEY)) }; } catch { return empty; }
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(store)); }
+const session = {
+  get: key => localStorage.getItem(`${KEY}:${key}`),
+  set: (key, value) => localStorage.setItem(`${KEY}:${key}`, String(value)),
+  json: key => { try { return JSON.parse(session.get(key)); } catch { return null; } },
+  drop: key => localStorage.removeItem(`${KEY}:${key}`),
+  keys: prefix => Object.keys(localStorage).filter(key => key.startsWith(`${KEY}:${prefix}`)).map(key => key.slice(KEY.length + 1)),
+};
+
+const inventory = () => Object.fromEntries(Object.entries(store.basket).filter(([, q]) => q > 0));
+const basketSize = () => Object.keys(inventory()).length;
+const allVersions = recipes.flatMap(recipeVersions);
+const version = id => allVersions.find(recipe => recipe.id === id);
+const stepOf = id => foods[id].unit === 'мл' ? 50 : 25;
+const doneSteps = id => Number(session.get(`step:${id}`)) || 0;
+const runOf = id => session.get(`run:${id}`);
+const finished = id => Boolean(runOf(id)) && session.get(`completed:${id}`) === runOf(id);
+
+function matches() {
+  const order = match => match.available ? 0 : match.overlap ? 1 : 2;
+  return getRecipeMatches(recipes, inventory())
+    .sort((a, b) => order(a) - order(b) || a.missing.length - b.missing.length);
+}
+const nearest = list => list.find(match => !match.available && match.overlap);
+
+function activeRecipe(id) {
+  const base = version(id);
+  if (!base) return null;
+  const servings = Number(session.get(`servings:${id}`)) || base.servings;
+  return portionRecipe(base, servings);
 }
 
-function renderCookTimer(steps, step, top, copy) {
-  const recipe = cookKey(route.box, route.recipe);
-  const current = steps[step - 1];
-  const index = current?.timerSeconds ? step - 1 : steps.findIndex((stage, index) => stage.timerSeconds && timers.has(`${recipe}:${index + 1}`));
-  if (index < 0 || step > steps.length) return;
-
-  const { timerSeconds } = steps[index];
-  const key = `${recipe}:${index + 1}`;
-  const isCurrent = index === step - 1;
-  const panel = el('div', isCurrent ? 'cook-timer' : 'timer-return');
-  const time = el('span', 'timer-time');
-  time.setAttribute('role', 'timer');
-  time.setAttribute('aria-label', isCurrent ? 'Таймер текущего этапа' : `Таймер шага ${index + 1}`);
-  const status = el('span', 'timer-status');
-  status.setAttribute('role', 'status');
-  let toggle;
-  let reset;
-  if (isCurrent) {
-    const clock = el('div', 'timer-clock');
-    const display = el('div');
-    display.append(status, time);
-    clock.append(cookIcon('timer', 'cook-icon'), display);
-    toggle = button('', 'button timer-toggle', { 'data-timer-action': 'toggle' });
-    reset = button('Сброс', 'button timer-reset', { 'data-timer-action': 'reset' });
-    const actions = el('div', 'timer-actions');
-    actions.append(toggle, reset);
-    panel.append(clock, actions);
-    copy.append(panel);
-  } else {
-    const link = button('К таймеру →', 'quiet timer-link', { 'data-step': String(index + 1), 'aria-label': `К таймеру шага ${index + 1}. ${steps[index].title}` });
-    panel.append(cookIcon('timer', 'cook-icon'), status, time, link);
-    top.append(panel);
+// A new run starts from step one with its own score and fresh timers.
+function startRun(id) {
+  session.set(`run:${id}`, Date.now());
+  session.set(`step:${id}`, 0);
+  session.set(`earned:${id}`, 0);
+  for (const prefix of [`timer:${id}:`, `timerpick:${id}:`, `checks:${id}:`]) {
+    for (const key of session.keys(prefix)) session.drop(key);
   }
+}
 
-  function paint() {
-    const { phase, time: remaining } = readTimer(timers.get(key), timerSeconds, Date.now());
-    if (time.textContent !== remaining) time.textContent = remaining;
-    if (panel.dataset.phase !== phase) {
-      panel.dataset.phase = phase;
-      status.textContent = timerLabels[phase][0];
-      if (isCurrent) {
-        toggle.textContent = timerLabels[phase][1];
-        reset.disabled = phase === 'idle';
-        reset.hidden = phase === 'idle';
-      }
-    }
-    if (phase !== 'running') clearInterval(timerInterval);
-    return phase;
+// A step with a choice of doneness keeps the cook's pick for this run.
+function timerSecondsOf(id, number) {
+  const step = guides[id][number - 1];
+  if (!step.timerOptions) return step.timerSeconds;
+  const pick = Number(session.get(`timerpick:${id}:${number}`)) || 0;
+  return (step.timerOptions[pick] || step.timerOptions[0]).seconds;
+}
+const timerLength = step => step.timerOptions
+  ? `${step.timerOptions.map(option => Math.round(option.seconds / 60)).join('–')}${NB}мин`
+  : minutesOf(step.timerSeconds);
+
+const utensilChip = key => {
+  const [label, path] = utensils[key] || [key[0].toUpperCase() + key.slice(1), null];
+  return `<li class="tool">${path ? `<svg class="ico tool-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>` : ''}<span>${label}</span></li>`;
+};
+const equipmentKeys = text => text.split(/,\s*|\s+и\s+/).map(part => part.trim().toLowerCase()).filter(Boolean)
+  .map(part => part.includes('крышк') ? 'крышка' : Object.keys(utensils).find(key => part.startsWith(key.slice(0, 5))) || part);
+
+// Tags come from the recipe itself; a rating and a count come from this cook only.
+function tagsOf(recipe) {
+  const has = food => recipe.ingredients.some(([item]) => item === food);
+  const [kcal, protein] = nutritionOf(recipe);
+  const tags = [];
+  if (kcal >= 400) tags.push('Сытное');
+  if (protein >= 20) tags.push('Много белка');
+  if (recipe.id.endsWith('salad')) tags.push('Без плиты');
+  if (kcal < 200) tags.push('Лёгкое');
+  if (has('fruit')) tags.push('Сладкое');
+  if (!has('beef') && !has('salmon') && !has('milk')) tags.push('Постное');
+  return tags.slice(0, 2);
+}
+function favouriteId() {
+  const rated = Object.entries(store.ratings).filter(([, stars]) => stars >= 4);
+  rated.sort(([a, x], [b, y]) => y - x || (store.cooked[b] || 0) - (store.cooked[a] || 0));
+  return rated[0]?.[0];
+}
+const stars = (value, cls = 'stars') => `<span class="${cls}" role="img" aria-label="Ваша оценка: ${value} из 5">${[1, 2, 3, 4, 5].map(n => `<svg class="ico star" data-on="${n <= value}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons.star}"/></svg>`).join('')}</span>`;
+
+/* ---------- helpers ---------- */
+
+const esc = text => String(text).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
+const amount = (id, value) => `${Math.round(value)}${NB}${foods[id].unit}`;
+const amountOf = (id, value) => `${amount(id, value)} ${foods[id].genitive}`;
+const plural = (n, one, few, many) => {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+};
+const portions = n => `${n}${NB}${plural(n, 'порция', 'порции', 'порций')}`;
+const dishes = n => `${n}${NB}${plural(n, 'блюдо', 'блюда', 'блюд')}`;
+const productsWord = n => `${n}${NB}${plural(n, 'продукт', 'продукта', 'продуктов')}`;
+const steps = n => `${n}${NB}${plural(n, 'шаг', 'шага', 'шагов')}`;
+const minutesOf = seconds => seconds < 60 ? `${seconds}${NB}с` : `${Math.round(seconds / 60)}${NB}мин`;
+const today = () => new Date().toLocaleDateString('sv');
+
+function streak() {
+  const days = new Set(store.days);
+  let count = 0;
+  const day = new Date();
+  while (days.has(day.toLocaleDateString('sv'))) { count += 1; day.setDate(day.getDate() - 1); }
+  return count;
+}
+
+function stageStrip(current) {
+  const index = stages.findIndex(([id]) => id === current);
+  return `<ol class="stages" aria-label="Этапы игры">${stages.map(([, label, href], i) => {
+    const state = i < index ? 'done' : i === index ? 'now' : 'next';
+    const inner = `<span class="stage-dot">${i < index ? icon('check') : i + 1}</span><span>${label}</span>`;
+    const link = href && i < index ? `<a href="${href}">${inner}</a>` : `<span>${inner}</span>`;
+    return `<li class="stage" data-state="${state}" ${i === index ? 'aria-current="step"' : ''}>${link}</li>`;
+  }).join('')}</ol>`;
+}
+
+function missingText(missing) {
+  return 'Не хватает ' + missing.map(item => amountOf(item.id, item.amount)).join(' и ');
+}
+
+function factPills(...items) {
+  return `<span class="facts-row">${items.filter(Boolean).map(text => `<span class="fact">${text}</span>`).join('')}</span>`;
+}
+
+/* ---------- timers that keep running while you move between steps ---------- */
+
+function timerChips(id, current = 0) {
+  const list = session.keys(`timer:${id}:`)
+    .map(key => Number(key.split(':').at(-1)))
+    .filter(n => n !== current && guides[id]?.[n - 1] && timerSecondsOf(id, n))
+    .sort((a, b) => a - b);
+  if (!list.length) return '';
+  return `<div class="timer-chips">${list.map(n => {
+    const seconds = timerSecondsOf(id, n);
+    const { phase, time } = readTimer(session.json(`timer:${id}:${n}`), seconds, Date.now());
+    return `<a class="timer-chip" href="#/cook/${id}/${n}" data-chip="${id}:${n}" data-seconds="${seconds}" data-phase="${phase}"><span>${chipLabel(phase, n)}</span><b>${time}</b></a>`;
+  }).join('')}</div>`;
+}
+const chipLabel = (phase, n) => `${phase === 'finished' ? 'Время вышло' : phase === 'paused' ? 'На паузе' : 'Таймер'}, шаг${NB}${n}`;
+
+/* ---------- screens ---------- */
+
+function shelfScreen() {
+  const count = basketSize();
+  const list = matches();
+  const ready = list.filter(match => match.available).length;
+  const near = nearest(list);
+  const cooked = Object.keys(store.cooked).length;
+  return `
+  <section class="hero">
+    <div class="wrap">
+    ${stageStrip('shelf')}
+    <div class="hero-grid">
+      <div class="hero-copy">
+        <h1>Гречка, тушёнка, горошек: что из&nbsp;них сварить</h1>
+        <p class="lead">Отметьте, что есть дома, а&nbsp;мы проведём по&nbsp;рецепту шаг за&nbsp;шагом.</p>
+        <div class="hero-actions">
+          <button class="btn btn--primary" type="button" data-action="jump" data-target="shelf">${icon('basket')}Собрать продукты</button>
+        </div>
+        <div class="quick" role="group" aria-labelledby="quick-label">
+          <span class="quick-label" id="quick-label">Получили набор?</span>
+          ${Object.entries(boxes).map(([id, box]) => `<button class="pill" type="button" data-action="box" data-box="${id}" aria-label="Набор ${box.label.toLowerCase()}">${box.label}</button>`).join('')}
+        </div>
+      </div>
+      <figure class="hero-fan" role="img" aria-label="${fanDishes.map(id => version(id).title).join(', ')}">
+        ${fanDishes.map((id, i) => `<span class="fan-card fan-card--${i + 1}"><span class="dish-photo torn" data-dish="${id}"></span></span>`).join('')}
+        <span class="sticker">${allVersions.length}&nbsp;блюд из&nbsp;продуктов набора</span>
+        <span class="companion-perch hero-perch" aria-hidden="true"></span>
+      </figure>
+    </div>
+    </div>
+  </section>
+  <section class="store" id="shelf" aria-labelledby="shelf-title">
+    <div class="wrap store-grid">
+      <div class="store-main">
+        <span class="companion-perch shelf-perch" aria-hidden="true"></span>
+        ${resumeCard('resume--strip')}
+        <h2 id="shelf-title">Что есть дома?</h2>
+        <p class="section-note">Нажмите на&nbsp;продукт, и&nbsp;он ляжет в&nbsp;корзину.</p>
+        ${shelves.map(shelfRow).join('')}
+      </div>
+      ${cartAside(count, ready, near)}
+    </div>
+  </section>
+  <section class="book-teaser" aria-labelledby="book-title">
+    <div class="wrap">
+      <div class="section-head">
+        <div>
+          <h2 id="book-title">Кулинарная книга</h2>
+          <p class="section-note">Приготовлено ${cooked} из&nbsp;${allVersions.length}. Нажмите на&nbsp;блюдо, чтобы открыть рецепт.</p>
+        </div>
+        <span class="section-art">${art.book}</span>
+      </div>
+      <ul class="book">${allVersions.map(bookItem).join('')}</ul>
+    </div>
+  </section>
+  ${kitchenSection()}
+  ${futureSection()}
+  <div class="dock shelf-dock" ${count ? '' : 'hidden'}>
+    <div class="dock-inner">
+      <p><b>${productsWord(count)}</b> в&nbsp;корзине<br><span>${ready ? `можно приготовить ${dishes(ready)}` : near ? `почти получается: «${esc(near.recipe.title)}»` : 'добавьте ещё продуктов'}</span></p>
+      <a class="btn btn--primary" href="#/basket">${icon('basket')}В корзину</a>
+    </div>
+  </div>`;
+}
+
+// Runs left halfway wait for the cook by the basket, even after the tab was closed.
+function resumeCard(cls) {
+  const list = allVersions.filter(recipe => runOf(recipe.id) && !finished(recipe.id) && guides[recipe.id])
+    .sort((a, b) => Number(runOf(b.id)) - Number(runOf(a.id))).slice(0, 2);
+  if (!list.length) return '';
+  return `<div class="resume ${cls}">
+    <h3 class="resume-title">Не доготовили</h3>
+    <ul class="resume-list">${list.map(recipe => {
+      const done = Math.min(doneSteps(recipe.id), guides[recipe.id].length - 1);
+      const total = guides[recipe.id].length;
+      return `<li><a class="resume-item" href="#/cook/${recipe.id}/${done + 1}" data-action="start" data-id="${recipe.id}">
+        <span class="resume-photo"><span class="dish-photo" data-dish="${recipe.id}"></span></span>
+        <span class="resume-text"><b>${esc(recipe.title)}</b><span>Шаг ${done + 1} из&nbsp;${total}</span><span class="resume-bar"><span style="--p: ${Math.round(done / total * 100)}%"></span></span></span>
+        <span class="resume-go">${icon('play')}<span class="visually-hidden">Продолжить</span></span>
+      </a></li>`;
+    }).join('')}</ul>
+  </div>`;
+}
+
+function kitchenSection() {
+  const level = levelOf(store.points);
+  const share = level.next ? Math.round((store.points - level.min) / (level.next - level.min) * 100) : 100;
+  const cooks = Object.values(store.cooked).reduce((sum, n) => sum + n, 0);
+  const days = streak();
+  const earned = badges.filter(badge => badge.test()).length;
+  return `<section class="kitchen" id="kitchen" aria-labelledby="kitchen-title">
+    <div class="wrap">
+      <h2 id="kitchen-title">Ваша кухня</h2>
+      <p class="section-note">Очки, уровень и&nbsp;награды за&nbsp;то, что вы приготовили. Хранятся на&nbsp;этом устройстве.</p>
+      <div class="kitchen-grid">
+        <div class="level-card">
+          <span class="level-n">Уровень ${level.n}</span>
+          <p class="level-name">${level.name}</p>
+          <span class="level-bar" role="progressbar" aria-label="${level.next ? `До уровня «${level.nextName}»` : 'Высший уровень'}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${share}"><span style="--p: ${share}%"></span></span>
+          <p class="level-next">${level.next ? `До следующего уровня ${level.next - store.points}${NB}${plural(level.next - store.points, 'очко', 'очка', 'очков')}` : 'Это высший уровень'}</p>
+          <ul class="kitchen-stats">
+            <li><b>${store.points}</b><span>${plural(store.points, 'очко', 'очка', 'очков')}</span></li>
+            <li><b>${cooks}</b><span>${plural(cooks, 'готовка', 'готовки', 'готовок')}</span></li>
+            <li><b>${days}</b><span>${plural(days, 'день', 'дня', 'дней')} подряд</span></li>
+          </ul>
+        </div>
+        <div class="medals-box">
+          <h3 class="medals-title">Награды <span>${earned} из&nbsp;${badges.length}</span></h3>
+          <ul class="medals">${badges.map(badge => {
+            const got = badge.test();
+            return `<li class="medal-item" data-earned="${got}">${medal(badge, got)}<b>${badge.title}</b><span>${got ? 'Получена' : badge.hint}</span></li>`;
+          }).join('')}</ul>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+// What the prototype could grow into; nothing here works yet, and the section says so.
+function futureSection() {
+  const ideas = [
+    ['receipt', 'Набор по чеку', 'Сканируете чек или код на&nbsp;коробке, и&nbsp;продукты сами встают на&nbsp;полку.'],
+    ['rating', 'Оценки всех, кто готовил', 'Рейтинг блюд и&nbsp;советы семей, которые готовили из&nbsp;того&nbsp;же набора.'],
+    ['fund', 'Подсказка для фонда', 'Фонд видит, из&nbsp;каких продуктов выходит больше блюд, и&nbsp;собирает наборы под рецепты.'],
+    ['week', 'Меню на&nbsp;неделю', 'Набор раскладывается на&nbsp;семь дней, а&nbsp;картошка напоминает, что пора готовить.'],
+  ];
+  return `<section class="future" aria-labelledby="future-title">
+    <div class="wrap">
+      <h2 id="future-title">Во что может вырасти</h2>
+      <p class="section-note">Этого в&nbsp;прототипе пока нет. Так сервис может развиваться вместе с&nbsp;X5 и&nbsp;фондом «Выручаем».</p>
+      <ul class="ideas">${ideas.map(([key, title, text]) => `<li class="idea"><span class="idea-art">${art[key]}</span><span class="idea-soon">Скоро</span><h3>${title}</h3><p>${text}</p></li>`).join('')}</ul>
+    </div>
+  </section>`;
+}
+
+function shelfRow(shelf) {
+  return `
+  <div class="shelf" id="shelf-${shelf.id}">
+    <h3>${shelf.title}</h3>
+    <ul class="shelf-row">
+      ${shelf.items.map(id => {
+        const inBasket = store.basket[id] > 0;
+        return `<li>
+          <button class="tile" type="button" data-action="toggle" data-food="${id}" aria-pressed="${inBasket}">
+            <span class="product-photo" data-food="${id}"></span>
+            <span class="tile-name">${foods[id].name}</span>
+            <span class="tile-qty">${inBasket ? amount(id, store.basket[id]) : 'положить'}</span>
+            <span class="tile-knob">${icon(inBasket ? 'check' : 'plus')}</span>
+          </button>
+        </li>`;
+      }).join('')}
+    </ul>
+  </div>`;
+}
+
+// On a wide screen the basket stands beside the shelf, as a cart does in a shop.
+function cartAside(count, ready, near) {
+  if (!count) {
+    return `<div class="cart-col">${resumeCard('resume--aside')}<aside class="cart" aria-labelledby="cart-title"><span class="cart-art">${art.pot}</span><h3 id="cart-title">Ваша корзина</h3><p class="section-note">Пока пусто. Нажмите на&nbsp;продукт на&nbsp;полке.</p></aside></div>`;
   }
+  return `<div class="cart-col">${resumeCard('resume--aside')}<aside class="cart" aria-labelledby="cart-title">
+    <span class="cart-art">${art.pot}</span>
+    <h3 id="cart-title">Ваша корзина</h3>
+    <ul class="cart-items">${Object.keys(inventory()).map(food => `<li><span class="product-photo small" data-food="${food}" role="img" aria-label="${foods[food].name}"></span></li>`).join('')}</ul>
+    <div class="figure-field cart-figure" data-empty="${ready ? 'no' : 'yes'}">
+      <span class="figure">${ready}</span>
+      <span class="figure-label">${ready ? `${plural(ready, 'блюдо', 'блюда', 'блюд')} можно приготовить` : 'блюд пока не&nbsp;выходит'}</span>
+    </div>
+    ${near ? `<p class="cart-hint">Почти получается «${esc(near.recipe.title)}». ${esc(missingText(near.missing))}.</p>` : ''}
+    <a class="btn btn--primary" href="#/basket">${icon('basket')}В корзину</a>
+  </aside></div>`;
+}
 
-  refreshTimer = () => {
-    clearInterval(timerInterval);
-    if (paint() === 'running') timerInterval = setInterval(paint, 250);
+function bookItem(recipe) {
+  const times = store.cooked[recipe.id] || 0;
+  const rating = store.ratings[recipe.id] || 0;
+  return `<li><a class="book-item" href="#/recipe/${recipe.id}" data-action="pick" data-id="${recipe.id}" data-servings="${recipe.servings}">
+    <span class="book-photo"><span class="dish-photo" data-dish="${recipe.id}"></span>${times ? `<span class="book-stamp">${times > 1 ? `готовили ×${times}` : 'готовили'}</span>` : ''}${favouriteId() === recipe.id ? '<span class="book-fav">Любимое</span>' : ''}</span>
+    <span class="book-title">${esc(recipe.title)}</span>
+    <span class="book-tags"><span class="book-tag book-tag--time">${recipe.minutes}${NB}мин</span>${tagsOf(recipe).map(tag => `<span class="book-tag">${tag}</span>`).join('')}</span>
+    ${rating ? stars(rating) : ''}
+  </a></li>`;
+}
+
+function basketScreen() {
+  const items = Object.entries(store.basket);
+  if (!items.length) {
+    return `<section class="page"><div class="wrap narrow">
+      ${stageStrip('basket')}
+      <h1>Корзина пуста</h1>
+      <p class="lead">Положите в&nbsp;корзину то, что есть дома, и&nbsp;мы подскажем, что из&nbsp;этого приготовить.</p>
+      <div class="hero-actions"><a class="btn btn--primary" href="#/">К полке</a></div>
+    </div></section>`;
+  }
+  const list = matches();
+  const ready = list.filter(match => match.available);
+  const near = list.filter(match => !match.available && match.overlap);
+  return `
+  <section class="page">
+    <div class="wrap">
+      ${stageStrip('basket')}
+      <div class="split">
+        <div class="basket-col">
+          <h1>Корзина</h1>
+          <p class="section-note">Сколько продуктов есть? Блюда пересчитаются сразу.</p>
+          <ul class="lines">
+            ${items.map(([id, value]) => `
+            <li class="line" data-empty="${value > 0 ? 'no' : 'yes'}">
+              <span class="product-photo small" data-food="${id}"></span>
+              <span class="line-name">${foods[id].name}${value > 0 ? '' : '<small>нет дома</small>'}</span>
+              <span class="stepper">
+                <button type="button" data-action="dec" data-food="${id}" aria-label="Меньше ${foods[id].genitive}" ${value > 0 ? '' : 'disabled'}>${icon('minus')}</button>
+                <label class="qty"><input type="number" inputmode="numeric" min="0" step="${stepOf(id)}" value="${Math.round(value)}" data-qty="${id}" aria-label="Сколько ${foods[id].genitive}, ${foods[id].unit}"><small>${foods[id].unit}</small></label>
+                <button type="button" data-action="inc" data-food="${id}" aria-label="Больше ${foods[id].genitive}">${icon('plus')}</button>
+              </span>
+            </li>`).join('')}
+          </ul>
+          <a class="text-link" href="#/">Добавить с полки</a>
+        </div>
+        <div class="dishes-col" id="dishes">
+          <span class="companion-perch results-perch" aria-hidden="true"></span>
+          <div class="figure-field" data-empty="${ready.length ? 'no' : 'yes'}">
+            <span class="figure">${ready.length}</span>
+            <span class="figure-label">${ready.length ? `${plural(ready.length, 'блюдо', 'блюда', 'блюд')} можно приготовить без&nbsp;докупки` : 'блюд пока не&nbsp;выходит. Ниже видно, чего не&nbsp;хватает.'}</span>
+          </div>
+          ${ready.length ? `<h2 class="list-title">Выберите блюдо</h2><ul class="cards">${ready.map(card).join('')}</ul>` : ''}
+          ${near.length ? `<h2 class="list-title">Почти получается</h2><ul class="cards">${near.slice(0, 3).map(card).join('')}</ul>` : ''}
+        </div>
+      </div>
+    </div>
+  </section>
+  <div class="dock basket-dock">
+    <div class="dock-inner">
+      <p><b>${ready.length ? dishes(ready.length) : 'Блюд пока нет'}</b><br><span>${ready.length ? 'можно приготовить' : 'посмотрите, чего не&nbsp;хватает'}</span></p>
+      <button class="btn btn--primary" type="button" data-action="jump" data-target="dishes">К блюдам</button>
+    </div>
+  </div>`;
+}
+
+function card(match) {
+  const { recipe, missing, available } = match;
+  const status = available ? `<span class="status ok">Всё есть</span>` : `<span class="status miss">${esc(missingText(missing))}</span>`;
+  return `<li><a class="card" href="#/recipe/${recipe.id}" data-action="pick" data-id="${recipe.id}" data-servings="${recipe.servings}">
+    <span class="card-photo"><span class="dish-photo torn-soft" data-dish="${recipe.id}"></span></span>
+    <span class="card-body">
+      <span class="card-title">${esc(recipe.title)}</span>
+      ${factPills(`${recipe.minutes}${NB}мин`, portions(recipe.servings), steps(guides[recipe.id].length))}
+      ${status}
+    </span>
+  </a></li>`;
+}
+
+function recipeScreen(id) {
+  const recipe = activeRecipe(id);
+  if (!recipe) return notFound();
+  const guide = guides[id];
+  const missing = missingIngredients(recipe, inventory());
+  const done = doneSteps(id);
+  const complete = done >= guide.length;
+  const resume = done > 0 && !complete;
+  const startLabel = resume ? 'Продолжить' : complete ? 'Приготовить ещё раз' : 'Начать готовить';
+  return `
+  <section class="page">
+    <div class="wrap">
+      ${stageStrip('cook')}
+      <a class="text-link" href="#/basket">К списку блюд</a>
+      <div class="split recipe">
+        <figure class="sheet recipe-photo"><span class="dish-photo torn" data-dish="${id}" role="img" aria-label="${esc(recipe.title)}"></span></figure>
+        ${nutritionCard(recipe)}
+        <div class="recipe-text">
+          <h1>${esc(recipe.title)}</h1>
+          <p class="lead">${esc(recipe.summary)}</p>
+          ${factPills(`${recipe.minutes}${NB}мин`, portions(recipe.servings), steps(guide.length))}
+          ${timerChips(id)}
+          <h2 class="list-title">Что понадобится</h2>
+          <ul class="need">
+            ${recipe.ingredients.map(([food, value]) => {
+              const lack = missing.find(item => item.id === food);
+              return `<li data-lack="${lack ? 'yes' : 'no'}"><span class="product-photo small" data-food="${food}"></span><span>${foods[food].name}${lack ? `<small>не хватает ${amount(food, lack.amount)}</small>` : ''}</span><b>${amount(food, value)}</b></li>`;
+            }).join('')}
+          </ul>
+          <div class="kit">
+            <h3 class="kit-title">${icon('pot')}Посуда</h3>
+            <ul class="tools">${equipmentKeys(recipe.equipment).map(utensilChip).join('')}</ul>
+          </div>
+          <div class="kit">
+            <h3 class="kit-title">${icon('jar')}Из домашних запасов</h3>
+            <p>${esc(pantryOf(recipe))}</p>
+          </div>
+        </div>
+      </div>
+      <div class="path-head"><h2 class="path-title">Путь к блюду</h2><span class="companion-perch recipe-perch" aria-hidden="true"></span></div>
+      <ol class="path" data-path>
+        ${guide.map((step, i) => {
+          const state = i < done ? 'done' : i === done ? 'now' : 'next';
+          const text = `<span class="node-text"><span class="node-label">${esc(step.action)}</span>${step.timerSeconds ? `<span class="node-tag">${timerLength(step)}</span>` : ''}</span>`;
+          const coin = `<span class="coin">${i < done ? icon('check') : i + 1}${state === 'now' ? '<span class="node-here">Вы здесь</span>' : ''}</span>`;
+          const href = `#/cook/${id}/${i + 1}`;
+          const inner = state === 'done' ? `<a class="node-link" href="${href}" aria-label="Шаг ${i + 1}, пройден: ${esc(step.action)}">${coin}${text}</a>`
+            : state === 'now' ? `<a class="node-link" href="${href}" data-action="start" data-id="${id}">${coin}${text}</a>`
+            : `${coin}${text}`;
+          return `<li class="node" data-state="${state}">${inner}</li>`;
+        }).join('')}
+        <li class="node finish" data-state="${complete ? 'done' : 'next'}">
+          <span class="coin coin--dish"><span class="dish-photo" data-dish="${id}"></span></span>
+          <span class="node-text"><span class="node-label">Блюдо готово</span><span class="node-tag">+${DISH_POINTS} очков</span></span>
+        </li>
+      </ol>
+    </div>
+  </section>
+  <div class="dock">
+    <div class="dock-inner">
+      <p>За блюдо<br><b>+${guide.length * STEP_POINTS + DISH_POINTS} очков</b></p>
+      <a class="btn btn--primary" href="#/cook/${id}/${resume ? done + 1 : 1}" data-action="start" data-id="${id}">${icon(complete ? 'reset' : 'play')}${startLabel}</a>
+    </div>
+  </div>`;
+}
+
+function nutritionCard(recipe) {
+  const values = nutritionOf(recipe);
+  const share = i => Math.round(values[i] / daily[i] * 100);
+  const gives = benefitsOf(recipe);
+  return `<section class="nutri" aria-labelledby="nutri-title">
+    <h2 class="nutri-title" id="nutri-title">На порцию, примерно</h2>
+    <div class="nutri-row">
+      <p class="nutri-kcal"><b>${values[0]}</b><span>ккал, ${share(0)}% дневной нормы</span></p>
+      <dl class="nutri-macros">${[['Белки', 1], ['Жиры', 2], ['Углеводы', 3]].map(([label, i]) => `<div><dt>${label}</dt><dd>${values[i]}${NB}г<small>${share(i)}%</small></dd><span class="nutri-bar" aria-hidden="true"><span style="--p: ${Math.min(100, share(i))}%"></span></span></div>`).join('')}</dl>
+    </div>
+    ${gives ? `<p class="nutri-gives"><b>Что даёт.</b> ${esc(gives[0].toUpperCase() + gives.slice(1))}.</p>` : ''}
+    <p class="nutri-note">По таблицам состава продуктов, на&nbsp;упаковке цифры могут отличаться. Норма взрослого: 2500&nbsp;ккал, белки 75&nbsp;г, жиры 83&nbsp;г, углеводы 365&nbsp;г.</p>
+  </section>`;
+}
+
+function pantryOf(recipe) {
+  const pantry = recipe.pantry || 'Соль по вкусу';
+  if (!recipe.waterPerServing) return pantry;
+  return `${waterMeasure(recipe)}, ${pantry[0].toLowerCase()}${pantry.slice(1)}`;
+}
+
+function stepScreen(id, number) {
+  const recipe = activeRecipe(id);
+  const guide = guides[id];
+  if (!recipe || !guide || number < 1 || number > guide.length) return notFound();
+  const step = guide[number - 1];
+  const measure = typeof step.measure === 'function' ? step.measure(recipe) : step.measure;
+  const take = step.ingredients
+    .map(food => recipe.ingredients.find(([item]) => item === food))
+    .filter(Boolean);
+  const last = number === guide.length;
+  const done = doneSteps(id);
+  return `
+  <section class="cook">
+    <div class="wrap narrow">
+      <div class="progress-row">
+        <a class="icon-btn" href="#/recipe/${id}" aria-label="Выйти к рецепту">${icon('close')}</a>
+        <div class="progress" role="progressbar" aria-label="Пройдено шагов" aria-valuemin="0" aria-valuemax="${guide.length}" aria-valuenow="${Math.min(done, guide.length)}">
+          ${guide.map((_, i) => `<span data-state="${i < done ? 'done' : i === number - 1 ? 'now' : 'next'}"></span>`).join('')}
+        </div>
+        <span class="points"><b>${store.points}</b> очков</span>
+      </div>
+      ${timerChips(id, number)}
+      <div class="step-head"><p class="step-count">Шаг ${number} из&nbsp;${guide.length}. ${esc(recipe.title)}</p><span class="companion-perch cook-perch" aria-hidden="true"></span></div>
+      <h1>${esc(step.title)}</h1>
+      ${'speechSynthesis' in window ? `<button class="listen" type="button" data-action="speak">${icon('speaker')}Прочитать вслух</button>` : ''}
+      <div class="step-grid">
+        <div class="step-text">
+          ${instructionBlock(id, number, step)}
+          ${take.length ? `<div class="take"><span class="take-label">Возьмите</span><ul>${take.map(([food, value]) => `<li><span class="product-photo small" data-food="${food}"></span>${amountOf(food, value)}</li>`).join('')}</ul></div>` : ''}
+          ${measure && step.hint !== 'Посуда' ? `<div class="take"><span class="take-label">${esc(step.hint || 'Важно')}</span><p class="measure">${esc(measure)}</p></div>` : ''}
+          ${step.tools?.length ? `<div class="take"><span class="take-label">Понадобится</span><ul class="tools">${step.tools.map(utensilChip).join('')}</ul></div>` : ''}
+          ${step.timerSeconds ? timerBlock(id, number, timerSecondsOf(id, number)) : ''}
+          ${step.tip ? `<div class="tip">${icon('bulb')}<p><b>Совет.</b> ${esc(step.tip)}</p></div>` : ''}
+        </div>
+        <figure class="step-figure"><span class="sheet"><span class="step-photo torn" data-illustration="${step.image}" role="img" aria-label="${esc(step.title)}"></span></span></figure>
+      </div>
+    </div>
+  </section>
+  <div class="dock cook-dock">
+    <div class="dock-inner">
+      ${number > 1 ? `<a class="btn btn--card btn--square" href="#/cook/${id}/${number - 1}" aria-label="Предыдущий шаг">${icon('back')}</a>` : ''}
+      <button class="btn btn--primary btn--wide" type="button" data-action="done-step" data-id="${id}" data-step="${number}">${icon('check')}${last ? 'Готово, к столу' : 'Сделано'}</button>
+    </div>
+  </div>`;
+}
+
+// Several actions in one instruction become a list the cook can tick off.
+function instructionBlock(id, number, step) {
+  const parts = step.instruction.split(/(?<=[.!?])\s+(?=[А-ЯЁ])/);
+  if (parts.length < 2) return `<p class="instruction">${esc(step.instruction)}</p>`;
+  const ticked = new Set(session.json(`checks:${id}:${number}`) || []);
+  return `<ul class="checklist" aria-label="Что сделать">${parts.map((text, i) => `<li><button class="check" type="button" data-action="check" data-id="${id}" data-step="${number}" data-i="${i}" aria-pressed="${ticked.has(i)}"><span class="check-box">${ticked.has(i) ? icon('check') : ''}</span><span>${esc(text)}</span></button></li>`).join('')}</ul>`;
+}
+
+function timerBlock(id, number, seconds) {
+  const state = session.json(`timer:${id}:${number}`);
+  const { phase, time } = readTimer(state, seconds, Date.now());
+  const options = guides[id][number - 1].timerOptions;
+  const pick = Number(session.get(`timerpick:${id}:${number}`)) || 0;
+  const label = phase === 'running' ? 'Пауза' : phase === 'paused' ? 'Продолжить' : phase === 'finished' ? 'Ещё раз' : 'Запустить';
+  return `<div class="timer" data-phase="${phase}" data-timer="${id}:${number}" data-seconds="${seconds}">
+    <span class="take-label">${phase === 'finished' ? 'Время вышло, проверьте' : 'Таймер'}</span>
+    ${options && !state ? `<span class="timer-pick" role="group" aria-label="Какими сделать">${options.map((option, i) => `<button class="pick" type="button" data-action="timer-pick" data-i="${i}" aria-pressed="${i === pick}">${option.label}, ${minutesOf(option.seconds)}</button>`).join('')}</span>` : ''}
+    ${options && state ? `<span class="timer-chosen">${options[pick].label}</span>` : ''}
+    <output class="timer-time" aria-live="off">${time}</output>
+    <span class="timer-buttons">
+      <button class="btn btn--card btn--small" type="button" data-action="timer">${icon(phase === 'running' ? 'pause' : 'play')}<span>${label}</span></button>
+      ${state ? `<button class="icon-btn" type="button" data-action="timer-reset" aria-label="Сбросить таймер">${icon('reset')}</button>` : ''}
+    </span>
+  </div>`;
+}
+
+// The finish screen only shows the score; the points were given by the last «Сделано».
+function finishScreen(id) {
+  const recipe = activeRecipe(id);
+  if (!recipe) return notFound();
+  const run = runOf(id);
+  const earned = Number(session.get(`earned:${id}`)) || 0;
+  const deducted = session.get(`deducted:${id}`) === run;
+  const opened = Object.keys(store.cooked).length;
+  const days = streak();
+  const fresh = badges.filter(badge => store.badges[badge.id] === run);
+  const level = levelOf(store.points);
+  const levelUp = levelOf(store.points - earned).n < level.n;
+  return `
+  <section class="page finish">
+    <div class="wrap narrow">
+      <figure class="medal sheet">
+        <span class="dish-photo torn" data-dish="${id}" role="img" aria-label="${esc(recipe.title)}"></span>
+        <span class="sticker sticker--loud">+${earned} очков</span>
+        <span class="companion-perch finish-perch" aria-hidden="true"></span>
+      </figure>
+      <h1>Блюдо готово!</h1>
+      <p class="lead">${esc(recipe.title)}, ${portions(recipe.servings)}. Приятного аппетита.</p>
+      <ul class="figure-field rewards" aria-label="Награды">
+        <li><span class="figure">${store.points}</span><span class="figure-label">очков всего</span></li>
+        <li><span class="figure">${opened}/${allVersions.length}</span><span class="figure-label">блюд в&nbsp;книге</span></li>
+        <li><span class="figure">${days}</span><span class="figure-label">${plural(days, 'день', 'дня', 'дней')} подряд у&nbsp;плиты</span></li>
+      </ul>
+      ${fresh.length || levelUp ? `<div class="unlocks">
+        ${levelUp ? `<p class="unlock-level">Новый уровень: «${level.name}»</p>` : ''}
+        ${fresh.length ? `<ul class="unlock-list" aria-label="Новые награды">${fresh.map(badge => `<li>${medal(badge, true)}<span><small>Новая награда</small><b>${badge.title}</b></span></li>`).join('')}</ul>` : ''}
+      </div>` : ''}
+      <div class="rate" role="group" aria-labelledby="rate-title">
+        <span class="rate-title" id="rate-title">${store.ratings[id] ? 'Ваша оценка' : 'Как вам блюдо?'}</span>
+        <span class="rate-stars">${[1, 2, 3, 4, 5].map(n => `<button class="rate-star" type="button" data-action="rate" data-id="${id}" data-n="${n}" aria-label="${n} из 5" aria-pressed="${(store.ratings[id] || 0) >= n}"><svg class="ico star" data-on="${(store.ratings[id] || 0) >= n}" viewBox="0 0 24 24" aria-hidden="true"><path d="${icons.star}"/></svg></button>`).join('')}</span>
+      </div>
+      <div class="finish-actions">
+        <button class="btn btn--primary" type="button" data-action="deduct" data-id="${id}" ${deducted ? 'disabled' : ''}>${deducted ? 'Списано из корзины' : 'Списать продукты из корзины'}</button>
+        ${deducted ? `<p class="finish-note">${esc(session.get(`deductedText:${id}`) || '')}</p>` : ''}
+        <a class="btn btn--card" href="#/basket">Выбрать другое блюдо</a>
+        <a class="text-link" href="#/" data-action="to-book">Открыть кулинарную книгу</a>
+      </div>
+    </div>
+  </section>`;
+}
+
+function notFound() {
+  return `<section class="page"><div class="wrap narrow"><h1>Такой страницы нет</h1><div class="hero-actions"><a class="btn btn--primary" href="#/">К полке</a></div></div></section>`;
+}
+
+/* ---------- the path between steps, drawn as a kraft ribbon ---------- */
+
+function drawTrail() {
+  const path = document.querySelector('[data-path]');
+  if (!path) return;
+  path.querySelector('.trail')?.remove();
+  const box = path.getBoundingClientRect();
+  const points = [...path.querySelectorAll('.coin')].map(coin => {
+    const r = coin.getBoundingClientRect();
+    return [r.left + r.width / 2 - box.left, r.top + r.height / 2 - box.top];
+  });
+  if (points.length < 2) return;
+  const f = n => n.toFixed(1);
+  const curve = list => list.map(([x, y], i) => {
+    if (!i) return `M${f(x)} ${f(y)}`;
+    const [px, py] = list[i - 1];
+    return Math.abs(x - px) > Math.abs(y - py)
+      ? `C${f((px + x) / 2)} ${f(py)} ${f((px + x) / 2)} ${f(y)} ${f(x)} ${f(y)}`
+      : `C${f(px)} ${f((py + y) / 2)} ${f(x)} ${f((py + y) / 2)} ${f(x)} ${f(y)}`;
+  }).join(' ');
+  const reached = path.querySelectorAll('.node[data-state="done"]').length + 1;
+  const all = curve(points);
+  const walked = reached > 1 ? curve(points.slice(0, Math.min(reached, points.length))) : '';
+  path.insertAdjacentHTML('afterbegin', `<svg class="trail" width="${f(box.width)}" height="${f(box.height)}" viewBox="0 0 ${f(box.width)} ${f(box.height)}" aria-hidden="true">
+    <path class="trail-base" d="${all}"/><path class="trail-dots" d="${all}"/>${walked ? `<path class="trail-done" d="${walked}"/>` : ''}
+  </svg>`);
+}
+
+/* ---------- router ---------- */
+
+let tick;
+let pendingJump = null;
+const companion = cookingCompanion();
+const readyIds = () => new Set(matches().filter(match => match.available).map(match => match.recipe.id));
+
+// The potato notices a dish that has just become possible; it never invents one.
+function noticeNewDish(before) {
+  const fresh = matches().find(match => match.available && !before.has(match.recipe.id));
+  if (!fresh) return false;
+  companion.react('wave');
+  companion.say(`Теперь можно приготовить «${fresh.recipe.title}»`);
+  return true;
+}
+const routeOf = () => location.hash.replace(/^#\/?/, '').split('/');
+
+function render() {
+  clearInterval(tick);
+  const [route, id, step] = routeOf();
+  // A finish screen exists only for a run that reached its last step.
+  if (route === 'done' && version(id) && !finished(id)) {
+    history.replaceState(null, '', `#/recipe/${id}`);
+    return render();
+  }
+  const main = document.getElementById('main');
+  const screens = {
+    '': shelfScreen,
+    basket: basketScreen,
+    recipe: () => recipeScreen(id),
+    cook: () => stepScreen(id, Number(step)),
+    done: () => finishScreen(id),
   };
-  refreshTimer();
+  document.title = TITLE;
+  const name = route || 'shelf';
+  let screen = main.querySelector(':scope > .screen');
+  if (!screen || screen.dataset.route !== name) {
+    screen = document.createElement('div');
+    screen.className = 'screen';
+    screen.dataset.route = name;
+    if (name === 'cook') screen.dataset.panel = 'cook';
+    main.replaceChildren(screen);
+  }
+  screen.innerHTML = (screens[route] || notFound)();
+  main.dataset.screen = name;
+  main.querySelector('h1')?.setAttribute('tabindex', '-1');
+  document.getElementById('basket-count').textContent = basketSize();
+  const score = document.getElementById('score-link');
+  score.hidden = !store.points;
+  score.querySelector('b').textContent = store.points;
+  if (main.querySelector('.timer, .timer-chip')) tick = setInterval(updateTimers, 250);
+  if (route === 'recipe') requestAnimationFrame(drawTrail);
+  requestAnimationFrame(() => companion(screen));
 }
 
-function changeCookTimer(control) {
-  const { recipe, step } = route;
-  const seconds = guides[recipe.id][step - 1]?.timerSeconds;
-  if (!seconds) return;
-  const key = cookKey(route.box, recipe) + ':' + step;
-  if (control.dataset.timerAction === 'reset') timers.delete(key);
-  else timers.set(key, toggleTimer(timers.get(key), seconds, Date.now()));
-  saveCookTimers();
-  refreshTimer?.();
-  if (control.dataset.timerAction === 'reset') document.querySelector('[data-timer-action="toggle"]').focus();
+function navigate(hash) {
+  if (location.hash === hash) { render(); afterRoute(); } else location.hash = hash;
 }
 
-function renderCooking() {
-  const recipe = route.recipe;
-  const steps = guides[recipe.id];
-  const { step } = route;
-  const done = step > steps.length;
-  const current = steps[step - 1];
-  const key = cookKey(route.box, recipe);
-  const previous = cookProgress.get(key);
-  const reached = Math.max(previous?.reached || 1, step);
-  const runId = history.state?.cookRun || previous?.runId || crypto.getRandomValues(new Uint32Array(4)).join('-');
-  history.replaceState({ ...history.state, cookRun: runId }, '');
-  cookProgress.set(key, { position: step, reached, runId });
-  try { sessionStorage.setItem(progressKey, JSON.stringify(Object.fromEntries(cookProgress))); } catch {}
-  const copy = el('div', 'cook-copy');
-  const top = el('div', 'cook-top');
-  const context = el('div', 'cook-context');
-  const perch = el('span', 'companion-perch cook-perch');
-  perch.setAttribute('aria-hidden', 'true');
-  context.append(button('← К рецепту', 'quiet', { 'data-action': 'recipe-overview' }),
-    el('p', 'cook-recipe-name', recipe.title), perch);
-  top.append(context, renderSteps(steps, step, reached));
+function afterRoute() {
+  const jump = pendingJump && document.getElementById(pendingJump);
+  pendingJump = null;
+  if (jump) jump.scrollIntoView({ behavior: 'instant', block: 'start' });
+  else scrollTo({ top: 0, behavior: 'instant' });
+  document.querySelector('main h1')?.focus({ preventScroll: true });
+}
 
-  const sheet = el('div', done ? 'cook-sheet cook-finish' : 'cook-sheet cook-table');
-  const stageTitle = el('header', 'cook-title');
-  stageTitle.append(el('p', 'stage-name', done ? 'Все шаги пройдены' : `Шаг ${step} из ${steps.length}`),
-    heading(done ? 'Блюдо готово!' : current.title, 'cook-heading'));
-  const actions = el('div', 'cook-actions');
-  if (step > 1) actions.append(button(done ? '← К шагам' : '← Назад', 'button secondary', { 'data-action': 'previous-step' }));
-  if (done) {
-    copy.append(el('p', 'finish-name', recipe.title));
-    if (deductions.has(runId)) {
-      const receipt = inventoryPersisted ? 'Продукты списаны из корзины.' : 'Продукты списаны. Остатки доступны до обновления страницы.';
-      copy.append(el('p', 'finish-receipt', receipt));
-    } else if (!missingIngredients(recipe, inventory()).length) {
-      const deduct = button('Списать продукты', 'button secondary', { 'data-action': 'deduct-products' });
-      copy.append(deduct);
+function rerender() {
+  const y = scrollY;
+  const active = document.activeElement;
+  const key = active?.dataset?.food && `[data-action="${active.dataset.action}"][data-food="${active.dataset.food}"]`;
+  const rows = [...document.querySelectorAll('.shelf')].map(shelf => [shelf.id, shelf.querySelector('.shelf-row').scrollLeft]);
+  render();
+  for (const [shelfId, left] of rows) {
+    const row = document.querySelector(`#${shelfId} .shelf-row`);
+    if (row) row.scrollLeft = left;
+  }
+  scrollTo({ top: y, behavior: 'instant' });
+  if (key) document.querySelector(key)?.focus({ preventScroll: true });
+}
+
+function updateTimers() {
+  const box = document.querySelector('.timer');
+  if (box) {
+    const [id, number] = box.dataset.timer.split(':');
+    const { phase, time } = readTimer(session.json(`timer:${id}:${number}`), Number(box.dataset.seconds), Date.now());
+    box.querySelector('.timer-time').textContent = time;
+    if (phase !== box.dataset.phase) {
+      const rang = phase === 'finished' && box.dataset.phase === 'running';
+      rerender();
+      if (rang) alarm(guides[id][number - 1].title);
+      return;
     }
-    actions.append(button('К рецептам →', 'button primary', { 'data-view': 'results' }));
-    copy.append(actions);
-    sheet.append(stageTitle, dishWithBadges(recipe, 'finish-photo'), copy);
-  } else {
-    stageTitle.append(el('p', 'instruction', current.instruction));
-    const photo = button('', 'cook-figure', {
-      'data-action': 'zoom-step', 'aria-haspopup': 'dialog', 'aria-label': 'Увеличить фото. ' + current.title,
-    });
-    const zoom = el('span', 'photo-zoom');
-    zoom.append(cookIcon('zoom', 'cook-icon'));
-    photo.append(imageTile('step-photo', 'illustration', current.image), zoom);
-    const next = steps[step];
-    const nextButton = button('', 'button primary next-step', { 'data-action': 'next-step' });
-    if (next) nextButton.append(el('span', 'next-kicker', 'Дальше'), el('strong', '', next.action));
-    else nextButton.append(el('strong', '', 'Завершить готовку'));
-    const arrow = el('span', 'next-arrow', next ? '→' : '✓');
-    arrow.setAttribute('aria-hidden', 'true');
-    nextButton.append(arrow);
-    actions.append(nextButton);
-    copy.append(stageTitle, stepSupplies(recipe, current));
-    renderCookTimer(steps, step, top, copy);
-    copy.append(actions);
-    sheet.append(photo, copy);
   }
-  byId('cook-stage').replaceChildren(top, sheet);
+  for (const chip of document.querySelectorAll('.timer-chip')) {
+    const [id, number] = chip.dataset.chip.split(':');
+    const { phase, time } = readTimer(session.json(`timer:${id}:${number}`), Number(chip.dataset.seconds), Date.now());
+    chip.querySelector('b').textContent = time;
+    if (phase === chip.dataset.phase) continue;
+    if (phase === 'finished' && chip.dataset.phase === 'running') alarm(`шаг ${number}`);
+    chip.dataset.phase = phase;
+    chip.querySelector('span').textContent = chipLabel(phase, number);
+  }
 }
 
-function renderRoute(focus = false, showProducts = false, focusId) {
-  if (byId('step-photo-dialog').open) byId('step-photo-dialog').close();
-  clearInterval(timerInterval);
-  refreshTimer = undefined;
-  for (const panel of panels) panel.hidden = panel.dataset.panel !== route.view;
-  if (route.view !== 'recipe') byId('recipe-detail').querySelector('.timer-return')?.remove();
-  if (route.view !== 'cook') byId('cook-stage').replaceChildren();
-  if (route.view === 'home') renderPantry();
-  if (route.view === 'results') {
-    if (shelfMode) renderBasketTable();
-    renderResults();
-  }
-  if (route.view === 'recipe') renderRecipe();
-  if (route.view === 'cook') renderCooking();
-  updatePantrySummary();
-
-  const panel = panels.find(node => !node.hidden);
-  if (route.view === 'home' && history.state?.focusId === 'hero-recipe') recipeBanner.restore(history.state.bannerRecipe);
-  if (!focus) {
-    placeCompanion(panel);
-    return;
-  }
-  const anchor = focusId && (byId(focusId) || (route.view === 'results' && byId('matches-heading')));
-  const target = anchor || (showProducts ? byId('products-heading') : panel.querySelector('h1'));
-  if (!target.matches('button, a[href]')) target.tabIndex = -1;
-  target.focus({ preventScroll: true });
-  if (anchor || showProducts) target.scrollIntoView({ behavior: 'instant', block: target.matches('.recipe-card, .banner-link') ? 'center' : 'start' });
-  else window.scrollTo({ top: 0, behavior: 'instant' });
-  placeCompanion(panel);
+function alarm(what) {
+  navigator.vibrate?.([300, 120, 300]);
+  companion.react('wave');
+  companion.say('Время вышло, проверьте');
+  document.title = `Время вышло: ${what}`;
+  cheer('Время вышло, проверьте', 0);
 }
 
-function openBasket() {
-  if (Object.values(inventory()).every(quantity => quantity === 0)) {
-    if (route.view === 'home') {
-      const heading = byId('products-heading');
-      heading.tabIndex = -1;
-      heading.focus({ preventScroll: true });
-      heading.scrollIntoView({ behavior: 'instant' });
-    } else {
-      navigate('home', { showProducts: true });
-    }
-    return;
-  }
-  if (route.view === 'results') {
-    byId('results-heading').focus({ preventScroll: true });
-    window.scrollTo({ top: 0, behavior: 'instant' });
-    return;
-  }
-  filter = 'available';
-  navigate('results');
-}
-
-function showDishes() {
-  filter = 'available';
-  const stacked = shelfMode && matchMedia('(max-width: 899px)').matches;
-  navigate('results', { focusId: stacked ? 'matches-heading' : undefined });
+function cheer(text, points) {
+  const el = document.getElementById('cheer');
+  el.innerHTML = `<span class="sticker sticker--cheer"><b>${text}</b>${points ? ` +${points} очков` : ''}</span>`;
+  el.dataset.show = 'yes';
+  clearTimeout(cheer.timer);
+  cheer.timer = setTimeout(() => { el.dataset.show = 'no'; }, reducedMotion.matches ? 900 : 1300);
 }
 
 document.addEventListener('click', event => {
-  const control = event.target.closest('button, a[data-view], a[data-recipe]');
-  if (!control) return;
-  if (control.dataset.box && control.dataset.box !== route.box) {
-    navigate('home', { box: control.dataset.box, replace: true });
-    byId('box-picker').querySelector('[aria-pressed=true]')?.focus({ preventScroll: true });
-  } else if (control.dataset.shelfFilter) {
-    showShelf(control.dataset.shelfFilter);
-  } else if (control.dataset.view) {
-    event.preventDefault();
-    if (control.id === 'pantry-submit' || (route.view === 'cook' && control.dataset.view === 'results')) showDishes();
-    else navigate(control.dataset.view, { showProducts: control.classList.contains('back') || control.hash === '#products' });
-  } else if (control.dataset.recipe) {
-    const banner = control.id === 'hero-recipe';
-    if (banner) {
-      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-      event.preventDefault();
+  const target = event.target.closest('[data-action]');
+  if (!target) return;
+  const { action, food, id } = target.dataset;
+  if (action === 'toggle') {
+    const before = readyIds();
+    if (store.basket[food] > 0) delete store.basket[food];
+    else store.basket[food] = defaultQuantities[food];
+    save();
+    rerender();
+    if (store.basket[food]) {
+      bump();
+      if (!noticeNewDish(before)) companion.react('look', document.querySelector(`[data-action="toggle"][data-food="${food}"]`));
     }
-    const base = recipeById[control.dataset.recipe];
-    if (control.id) history.replaceState({ ...history.state, focusId: control.id, bannerRecipe: banner ? base.id : undefined }, '');
-    const recipe = portionRecipe(base, Number(control.dataset.servings) || base.servings);
-    navigate('recipe', { recipe, from: banner ? 'banner' : route.view });
-  } else if (control.dataset.filter) {
-    filter = control.dataset.filter;
-    renderResults();
-  } else if ('amountToggle' in control.dataset) {
-    const previous = byId('product-grid').querySelector('[data-amount-toggle][aria-expanded="true"]');
-    if (previous) setAmountEditor(previous, false);
-    if (previous !== control) setAmountEditor(control, true);
-  } else if (control.dataset.basketDelta) {
-    const input = control.closest('.basket-amount').querySelector('input');
-    const id = input.dataset.basketQuantity;
-    const quantity = Math.max(0, inventories[route.box][id].quantity + quantityIncrement(id) * Number(control.dataset.basketDelta));
-    if (!Number.isSafeInteger(quantity)) return;
-    input.value = quantity;
-    updateBasketQuantity(input, quantity);
-    byId('basket-feedback').textContent = foods[id].name + ', ' + amount(id, quantity);
-  } else if (control.dataset.delta) {
-    const row = control.closest('[data-item]');
-    const increment = quantityIncrement(row.dataset.item);
-    const value = inventories[route.box][row.dataset.item].quantity + increment * Number(control.dataset.delta);
-    if (Number.isSafeInteger(value)) setQuantity(row, Math.max(0, value));
-  } else if (control.dataset.step && (route.view === 'cook' || route.view === 'recipe')) {
-    navigate('cook', { step: Number(control.dataset.step) });
-  } else if (control.dataset.timerAction && route.view === 'cook') {
-    changeCookTimer(control);
-  } else if (control.dataset.action) {
-    switch (control.dataset.action) {
-      case 'edit-products':
-        navigate('home', { showProducts: true });
-        break;
-      case 'show-dishes':
-        showDishes();
-        break;
-      case 'toggle-product':
-        toggleProduct(control);
-        break;
-      case 'open-basket':
-        openBasket();
-        break;
-      case 'jump-recipes':
-        byId('matches-heading').focus({ preventScroll: true });
-        byId('matches-heading').scrollIntoView({ block: 'start', behavior: 'instant' });
-        break;
-      case 'recipe-back':
-        if (route.from === 'banner') navigate('home', { focusId: 'hero-recipe', bannerRecipe: route.recipe.id });
-        else {
-          const { id, variantOf } = route.recipe;
-          navigate(route.from, { focusId: route.from === 'home' ? 'featured-' + (variantOf ?? id) : 'result-' + id });
-        }
-        break;
-      case 'zoom-step': {
-        const stage = guides[route.recipe.id][route.step - 1];
-        byId('photo-scale').setAttribute('aria-pressed', 'false');
-        byId('enlarged-step').removeAttribute('tabindex');
-        byId('photo-dialog-title').textContent = stage.title;
-        byId('photo-instruction').textContent = stage.instruction;
-        byId('enlarged-step').replaceChildren(imageTile('step-photo', 'illustration', stage.image));
-        byId('step-photo-dialog').showModal();
-        break;
-      }
-      case 'recipe-overview':
-        navigate('recipe');
-        break;
-      case 'start-cooking': {
-        const key = cookKey(route.box, route.recipe);
-        const position = cookProgress.get(key)?.position;
-        const wasFinished = position > guides[route.recipe.id].length;
-        if (wasFinished) {
-          cookProgress.delete(key);
-          for (const [index, stage] of guides[route.recipe.id].entries()) {
-            if (stage.timerSeconds) timers.delete(key + ':' + (index + 1));
-          }
-          saveCookTimers();
-        }
-        navigate('cook', { step: wasFinished ? 1 : position });
-        break;
-      }
-      case 'deduct-products': {
-        const { box, recipe, step } = route;
-        if (route.view !== 'cook' || step !== guides[recipe.id].length + 1) break;
-        const id = cookProgress.get(cookKey(box, recipe))?.runId;
-        if (!id || deductions.has(id) || missingIngredients(recipe, inventory()).length) break;
-        for (const [food, used] of recipe.ingredients) {
-          const item = inventories[box][food];
-          item.quantity -= used;
-          item.present = item.quantity > 0;
-        }
-        deductions.add(id);
-        saveInventories();
-        renderRoute();
-        const receipt = document.querySelector('.finish-receipt');
-        receipt.tabIndex = -1;
-        receipt.focus({ preventScroll: true });
-        break;
-      }
-      case 'previous-step':
-        navigate('cook', { step: route.step - 1 });
-        break;
-      case 'next-step':
-        navigate('cook', { step: route.step + 1 });
-        break;
+  } else if (action === 'box') {
+    // A box adds to what is already at home; tapping it twice changes nothing.
+    for (const [item, value] of boxes[target.dataset.box].items) {
+      if (value > 0) store.basket[item] = Math.max(store.basket[item] || 0, value);
     }
+    save();
+    navigate('#/basket');
+  } else if (action === 'inc' || action === 'dec') {
+    const before = readyIds();
+    const next = (store.basket[food] || 0) + (action === 'inc' ? stepOf(food) : -stepOf(food));
+    store.basket[food] = Math.max(0, next);
+    save();
+    rerender();
+    noticeNewDish(before);
+  } else if (action === 'jump') {
+    document.getElementById(target.dataset.target)?.scrollIntoView({ behavior: reducedMotion.matches ? 'instant' : 'smooth', block: 'start' });
+  } else if (action === 'to-kitchen') {
+    if (routeOf()[0]) pendingJump = 'kitchen';
+    else { event.preventDefault(); document.getElementById('kitchen')?.scrollIntoView({ behavior: reducedMotion.matches ? 'instant' : 'smooth', block: 'start' }); }
+  } else if (action === 'speak') {
+    const [, rid, n] = routeOf();
+    const step = guides[rid]?.[Number(n) - 1];
+    if (step) {
+      speechSynthesis.cancel();
+      const text = new SpeechSynthesisUtterance(`${step.title}. ${step.instruction} ${step.tip ? `Совет. ${step.tip}` : ''}`);
+      text.lang = 'ru-RU';
+      const voice = speechSynthesis.getVoices().find(item => item.lang.startsWith('ru'));
+      if (voice) text.voice = voice;
+      speechSynthesis.speak(text);
+    }
+  } else if (action === 'to-book') {
+    pendingJump = 'book-title';
+  } else if (action === 'pick') {
+    session.set(`servings:${id}`, target.dataset.servings);
+  } else if (action === 'start') {
+    const done = doneSteps(id);
+    if (!runOf(id) || !done || done >= guides[id].length) startRun(id);
+  } else if (action === 'done-step') {
+    const number = Number(target.dataset.step);
+    const total = guides[id].length;
+    if (!runOf(id)) startRun(id);
+    const run = runOf(id);
+    const done = doneSteps(id);
+    const fresh = number === done + 1;
+    let gained = 0;
+    if (fresh) {
+      gained += STEP_POINTS;
+      session.set(`step:${id}`, number);
+    }
+    if (number === total && doneSteps(id) >= total && session.get(`completed:${id}`) !== run) {
+      gained += DISH_POINTS;
+      store.cooked[id] = (store.cooked[id] || 0) + 1;
+      if (!store.days.includes(today())) store.days.push(today());
+      session.set(`completed:${id}`, run);
+      recordBadges(run);
+    }
+    store.points += gained;
+    save();
+    session.set(`earned:${id}`, (Number(session.get(`earned:${id}`)) || 0) + gained);
+    for (const score of document.querySelectorAll('.points b, #score-link b')) score.textContent = store.points;
+    document.getElementById('score-link').hidden = !store.points;
+    cheer(fresh ? (number === total ? 'Последний шаг!' : cheers[(number - 1) % cheers.length]) : 'Этот шаг уже пройден', fresh ? STEP_POINTS : 0);
+    if (fresh) companion.react('wave');
+    const next = number < total ? `#/cook/${id}/${number + 1}` : finished(id) ? `#/done/${id}` : `#/recipe/${id}`;
+    if (reducedMotion.matches) navigate(next); else { target.disabled = true; setTimeout(() => navigate(next), 650); }
+  } else if (action === 'check') {
+    const key = `checks:${id}:${target.dataset.step}`;
+    const ticked = new Set(session.json(key) || []);
+    const i = Number(target.dataset.i);
+    if (ticked.has(i)) ticked.delete(i); else ticked.add(i);
+    session.set(key, JSON.stringify([...ticked]));
+    rerender();
+    document.querySelector(`[data-action="check"][data-i="${i}"]`)?.focus({ preventScroll: true });
+    if (ticked.size === document.querySelectorAll('[data-action="check"]').length) companion.react('wave');
+  } else if (action === 'timer-pick') {
+    session.set(`timerpick:${target.closest('.timer').dataset.timer}`, target.dataset.i);
+    rerender();
+    document.querySelector(`[data-action="timer-pick"][data-i="${target.dataset.i}"]`)?.focus({ preventScroll: true });
+  } else if (action === 'rate') {
+    store.ratings[id] = Number(target.dataset.n);
+    recordBadges(runOf(id));
+    rerender();
+    document.querySelector(`[data-action="rate"][data-n="${target.dataset.n}"]`)?.focus({ preventScroll: true });
+    companion.react('wave');
+    companion.say(store.ratings[id] >= 4 ? 'Запомню, это любимое!' : 'Запомню!');
+  } else if (action === 'timer' || action === 'timer-reset') {
+    const box = target.closest('.timer');
+    const key = `timer:${box.dataset.timer}`;
+    if (action === 'timer') session.set(key, JSON.stringify(toggleTimer(session.json(key), Number(box.dataset.seconds), Date.now())));
+    else session.drop(key);
+    rerender();
+    document.querySelector('[data-action="timer"]')?.focus();
+  } else if (action === 'deduct') {
+    const recipe = activeRecipe(id);
+    const taken = [];
+    for (const [item, value] of recipe.ingredients) {
+      const have = store.basket[item];
+      if (!(have > 0)) continue;
+      taken.push(amountOf(item, Math.min(have, value)));
+      store.basket[item] = Math.max(0, Math.round(have - value));
+    }
+    save();
+    session.set(`deducted:${id}`, runOf(id));
+    session.set(`deductedText:${id}`, taken.length ? `Списали: ${taken.join(', ')}.` : 'Этих продуктов в корзине не было.');
+    rerender();
   }
 });
 
-byId('product-grid').addEventListener('input', event => {
-  const input = event.target;
-  if (!('quantity' in input.dataset) || !input.validity.valid || !Number.isSafeInteger(input.valueAsNumber)) return;
-  setQuantity(input.closest('[data-item]'), input.valueAsNumber, false);
+// Typing a quantity commits on Enter or when the field loses focus.
+document.addEventListener('change', event => {
+  const input = event.target.closest('[data-qty]');
+  if (!input) return;
+  store.basket[input.dataset.qty] = Math.max(0, Math.round(Number(input.value) || 0));
+  save();
+  rerender();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target.matches?.('[data-qty]')) event.target.blur();
 });
 
-byId('product-grid').addEventListener('change', event => {
-  const input = event.target;
-  const row = input.closest('[data-item]');
-  if (!row) return;
-  const item = inventories[route.box][row.dataset.item];
-  if ('present' in input.dataset) {
-    if (input.checked && item.quantity === 0) item.quantity = quantityIncrement(row.dataset.item);
-    item.present = input.checked;
-    saveInventories();
-    updatePantrySummary();
+function bump() {
+  const badge = document.getElementById('basket-count');
+  badge.dataset.bump = 'no';
+  void badge.offsetWidth;
+  badge.dataset.bump = 'yes';
+}
+
+// Leaving the basket drops products set to zero, as in the main demo.
+let lastRoute = routeOf()[0];
+addEventListener('hashchange', () => {
+  const route = routeOf()[0];
+  if (lastRoute === 'basket' && route !== 'basket') {
+    for (const [food, value] of Object.entries(store.basket)) if (!(value > 0)) delete store.basket[food];
+    save();
   }
-  updateRow(row, row.dataset.item);
+  lastRoute = route;
+  if (window.speechSynthesis?.speaking) speechSynthesis.cancel();
+  render();
+  afterRoute();
+  if (route === 'done') {
+    setTimeout(() => {
+      if (routeOf()[0] !== 'done' || document.querySelector('.companion-say')?.hidden === false) return;
+      companion.react('wave');
+      companion.say('Приятного аппетита!');
+    }, reducedMotion.matches ? 0 : 2200);
+  }
 });
 
-byId('product-grid').addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
-  const trigger = event.target.closest('[data-item]')?.querySelector('[data-amount-toggle][aria-expanded="true"]');
-  if (!trigger) return;
-  event.preventDefault();
-  trigger.focus();
-  setAmountEditor(trigger, false);
+let resizeFrame;
+addEventListener('resize', () => {
+  cancelAnimationFrame(resizeFrame);
+  resizeFrame = requestAnimationFrame(drawTrail);
 });
+document.fonts?.ready.then(drawTrail);
 
-byId('about-button').addEventListener('click', () => byId('about-dialog').showModal());
-byId('photo-scale').addEventListener('click', event => {
-  const toggle = event.currentTarget;
-  const zoomed = toggle.getAttribute('aria-pressed') === 'false';
-  toggle.setAttribute('aria-pressed', String(zoomed));
-  const frame = byId('enlarged-step');
-  if (zoomed) frame.tabIndex = 0;
-  else frame.removeAttribute('tabindex');
-  frame.scrollTo({ left: (frame.scrollWidth - frame.clientWidth) / 2, top: (frame.scrollHeight - frame.clientHeight) / 2, behavior: 'instant' });
-});
-byId('basket-table').addEventListener('input', event => {
-  const input = event.target;
-  const id = input.dataset.basketQuantity;
-  if (!id || !input.validity.valid || !Number.isSafeInteger(input.valueAsNumber)) return;
-  updateBasketQuantity(input, input.valueAsNumber);
-});
-byId('basket-table').addEventListener('focusout', event => {
-  const input = event.target;
-  const id = input.dataset.basketQuantity;
-  if (id) input.value = inventories[route.box][id].quantity;
-});
-addEventListener('popstate', () => {
-  const previous = route.view;
-  route = readRoute();
-  const showProducts = shelfMode && route.view === 'home' && (location.hash === '#products' || previous !== 'home');
-  renderRoute(true, showProducts, history.state?.focusId);
-});
-renderRoute();
-
-const pantry = byId('products');
-const pantryActionObserver = new IntersectionObserver(([entry]) => {
-  pantry.classList.toggle('pantry-in-view', entry.boundingClientRect.bottom <= 0);
-});
-pantryActionObserver.observe(document.querySelector('.hero-actions'));
-
+recordBadges('before');
+render();
