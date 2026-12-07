@@ -1,0 +1,6 @@
+/.local/
+/.taste-skill/
+/.codex/config.toml
+.DS_Store
+.env
+.env.*

@@ -1,0 +1,18 @@
+{
+  "classes": {
+    "light": [
+      {"provider": "codex", "model": "gpt-6.2-sol", "effort": "medium"},
+      {"provider": "kimi", "model": "kimi-code/k3.1-pro", "effort": "max"}
+    ],
+    "strong": [
+      {"provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh"},
+      {"provider": "kimi", "model": "kimi-code/k3.1-pro", "effort": "max"}
+    ],
+    "brain": [
+      {"provider": "codex", "model": "gpt-6.2-sol", "effort": "max"},
+      {"provider": "kimi", "model": "kimi-code/k3.1-pro", "effort": "max"}
+    ]
+  },
+  "plan": "strong",
+  "review": "strong"
+}

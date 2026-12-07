@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "providers": ["codex"],
+  "marketplaces": {
+    "karpov-skills": "karpov2/claude-skills"
+  },
+  "plugins": [
+    "frontend-base@karpov-skills",
+    "frontend-react@karpov-skills",
+    "ui-verify@karpov-skills",
+    "project-docs@karpov-skills",
+    "testing@karpov-skills",
+    "ui-regression@karpov-skills",
+    "task-ledger@karpov-skills"
+  ],
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .codex/hooks/design-review.mjs start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .codex/hooks/design-review.mjs stop",
+            "timeout": 10,
+            "statusMessage": "Checking whether UI design needs review"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "description": "Generated from .agents/project.json by marketplace-project",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .codex/hooks/design-review.mjs start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .codex/hooks/design-review.mjs stop",
+            "timeout": 10,
+            "statusMessage": "Checking whether UI design needs review"
+          }
+        ]
+      }
+    ]
+  }
+}
